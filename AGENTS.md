@@ -50,6 +50,7 @@ There are **no tests** in this repository. Verify changes with `dotnet build`, t
 | `LrclibCacheAutoCleanCheckIntervalHours` | `1` | Auto-clean interval |
 | `EnableQqMusicSearch` | `true` | Also search QQ Music (unofficial API) when a local search is empty |
 | `EnableKuGouSearch` | `true` | Also search KuGou (unofficial API) when a local search is empty |
+| `WordSyncedFormat` | `ttml` | Output for QQ/KuGou word-by-word lyrics: `ttml`, `elrc`, or `off` (plain LRC only) |
 | `AdminPasswordHash` | `""` | Versioned PBKDF2-SHA256 hash; empty = admin disabled |
 | `AdminPassword` | `""` | Legacy fallback (plaintext); logged as a warning |
 
@@ -68,6 +69,7 @@ All source `.cs` files live at the repository root (no `src/` folder).
 | `LrclibCacheStore.cs` | LRCLIB cached track CRUD, approve (copies into lyrics dir), reject, expiry cleanup |
 | `LrclibSearchService.cs` | Runs every enabled `ILyricsProvider` in the background and caches hits (deduped for 10 min per query) |
 | `ILyricsProvider.cs` / `LrclibProvider.cs` / `QqMusicProvider.cs` / `KuGouProvider.cs` | Lyrics sources; cached tracks carry a `Source` (`lrclib`, `qq`, `kugou`) and live under `<cache dir>/<source>/` |
+| `QrcCrypto.cs` / `WordLyrics.cs` | QQ QRC (custom 3DES + zlib, ported from Lyricify, Apache-2.0) and KuGou KRC (XOR + zlib) decryption; QRC/KRC parsing; TTML/ELRC generation. Providers try word-synced first and fall back to LRC |
 | `LrclibCacheAutoCleanService.cs` | `IHostedService` timer that prunes expired cache tracks |
 | `TrayIconService.cs` | `IHostedService` STA thread running the Windows `NotifyIcon` |
 | `AdminAuthService.cs` | Admin login sessions + `AdminPasswordHasher` (PBKDF2-SHA256) |

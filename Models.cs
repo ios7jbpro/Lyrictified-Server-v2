@@ -15,6 +15,7 @@ public sealed record LyrictifiedSettings
     public int LrclibCacheAutoCleanCheckIntervalHours { get; init; } = 1;
     public bool EnableQqMusicSearch { get; init; } = true;
     public bool EnableKuGouSearch { get; init; } = true;
+    public string WordSyncedFormat { get; init; } = "ttml";
     public string AdminPasswordHash { get; init; } = "";
     public string AdminPassword { get; init; } = "";
 }
@@ -202,7 +203,8 @@ public sealed record LyricsCandidate(
     string Artist,
     string Album,
     double? Duration,
-    string Lyrics);
+    string Lyrics,
+    string Format = "lrc");
 
 public sealed class LrclibCacheFile
 {

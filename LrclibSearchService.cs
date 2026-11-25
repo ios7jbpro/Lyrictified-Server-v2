@@ -110,7 +110,7 @@ public sealed class LrclibSearchService
                 candidate.Artist,
                 album,
                 candidate.Duration,
-                "lrc",
+                candidate.Format,
                 candidate.Lyrics,
                 query,
                 source);

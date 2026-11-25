@@ -3,8 +3,10 @@ using System.Text.Json;
 
 namespace Lyrictified.Server;
 
-public sealed class KuGouProvider(HttpClient httpClient, LyrictifiedSettings settings) : ILyricsProvider
+public sealed class KuGouProvider(HttpClient httpClient, LyrictifiedSettings settings, ILogger<KuGouProvider> logger) : ILyricsProvider
 {
+    private sealed record LyricsRef(string Id, string AccessKey);
+
     private sealed record Hit(string Hash, string Title, string Artist, string Album, double? Duration);
 
     public string Source => "kugou";
@@ -16,7 +18,19 @@ public sealed class KuGouProvider(HttpClient httpClient, LyrictifiedSettings set
         var hits = await SearchAsync(query, cancellationToken);
         foreach (var hit in LyricsProviderHelper.Rank(hits, h => h.Title, h => h.Artist, title, artist).Take(3))
         {
-            var lyrics = await GetLyricsAsync(hit, cancellationToken);
+            var lyricsRef = await FindLyricsRefAsync(hit, cancellationToken);
+            if (lyricsRef is null)
+            {
+                continue;
+            }
+
+            var wordSynced = await TryGetWordSyncedAsync(hit, lyricsRef, cancellationToken);
+            if (wordSynced is not null)
+            {
+                return wordSynced;
+            }
+
+            var lyrics = await DownloadAsync(lyricsRef, "lrc", cancellationToken);
             if (LyricsProviderHelper.HasTimestamps(lyrics))
             {
                 return new LyricsCandidate(hit.Title, hit.Artist, hit.Album, hit.Duration, lyrics!);
@@ -57,7 +71,7 @@ public sealed class KuGouProvider(HttpClient httpClient, LyrictifiedSettings set
         return hits;
     }
 
-    private async Task<string?> GetLyricsAsync(Hit hit, CancellationToken cancellationToken)
+    private async Task<LyricsRef?> FindLyricsRefAsync(Hit hit, CancellationToken cancellationToken)
     {
         var durationMs = hit.Duration is { } seconds ? (long)(seconds * 1000) : 0;
         var searchUrl = $"https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword={Uri.EscapeDataString($"{hit.Artist} - {hit.Title}")}&duration={durationMs}&hash={Uri.EscapeDataString(hit.Hash)}";
@@ -73,12 +87,39 @@ public sealed class KuGouProvider(HttpClient httpClient, LyrictifiedSettings set
         var first = candidates[0];
         var id = first.TryGetProperty("id", out var idElement) ? idElement.ToString() : "";
         var accessKey = GetString(first, "accesskey");
-        if (id.Length == 0 || accessKey.Length == 0)
+        return id.Length == 0 || accessKey.Length == 0 ? null : new LyricsRef(id, accessKey);
+    }
+
+    private async Task<LyricsCandidate?> TryGetWordSyncedAsync(Hit hit, LyricsRef lyricsRef, CancellationToken cancellationToken)
+    {
+        var format = settings.WordSyncedFormat.ToLowerInvariant();
+        if (format is not ("ttml" or "elrc"))
         {
             return null;
         }
 
-        var downloadUrl = $"https://lyrics.kugou.com/download?ver=1&client=pc&fmt=lrc&charset=utf8&id={Uri.EscapeDataString(id)}&accesskey={Uri.EscapeDataString(accessKey)}";
+        try
+        {
+            var krc = await DownloadAsync(lyricsRef, "krc", cancellationToken);
+            var lines = krc is null ? null : WordLyrics.ParseKrc(krc);
+            if (lines is null)
+            {
+                return null;
+            }
+
+            return new LyricsCandidate(hit.Title, hit.Artist, hit.Album, hit.Duration,
+                WordLyrics.Render(lines, format, hit.Title, hit.Artist, hit.Album), format);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning("KuGou word-synced lyrics unavailable for {Title}, falling back to LRC: {Message}", hit.Title, ex.Message);
+            return null;
+        }
+    }
+
+    private async Task<string?> DownloadAsync(LyricsRef lyricsRef, string fmt, CancellationToken cancellationToken)
+    {
+        var downloadUrl = $"https://lyrics.kugou.com/download?ver=1&client=pc&fmt={fmt}&charset=utf8&id={Uri.EscapeDataString(lyricsRef.Id)}&accesskey={Uri.EscapeDataString(lyricsRef.AccessKey)}";
         using var download = await GetJsonAsync(downloadUrl, cancellationToken);
 
         var content = GetString(download.RootElement, "content");
@@ -89,7 +130,9 @@ public sealed class KuGouProvider(HttpClient httpClient, LyrictifiedSettings set
 
         try
         {
-            return Encoding.UTF8.GetString(Convert.FromBase64String(content)).TrimStart('\uFEFF').Replace("\r\n", "\n").Trim();
+            return fmt == "krc"
+                ? QrcCrypto.DecryptKrc(content)
+                : Encoding.UTF8.GetString(Convert.FromBase64String(content)).TrimStart('\uFEFF').Replace("\r\n", "\n").Trim();
         }
         catch (FormatException)
         {

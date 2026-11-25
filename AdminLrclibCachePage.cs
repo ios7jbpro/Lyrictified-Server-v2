@@ -129,7 +129,7 @@ public static class AdminLrclibCachePage
               <div class="title">
                 <span>${escapeHtml(track.title)}</span>
                 <span class="artist">${escapeHtml(track.artist)}</span>
-                <span class="badge">lrc</span>
+                <span class="badge">${escapeHtml(track.format || "lrc")}</span>${track.format === "ttml" || track.format === "elrc" ? `<span class="badge">word-by-word</span>` : ""}
                 <span class="badge">${escapeHtml(sourceLabel(track.source))}</span>
               </div>
               <div class="meta">
