@@ -13,6 +13,8 @@ public sealed record LyrictifiedSettings
     public string LrclibCacheDirectory { get; init; } = "lrclib-cache";
     public int LrclibCacheAutoCleanMaxAgeDays { get; init; } = 3;
     public int LrclibCacheAutoCleanCheckIntervalHours { get; init; } = 1;
+    public bool EnableQqMusicSearch { get; init; } = true;
+    public bool EnableKuGouSearch { get; init; } = true;
     public string AdminPasswordHash { get; init; } = "";
     public string AdminPassword { get; init; } = "";
 }
@@ -192,7 +194,15 @@ public sealed record LrclibCachedTrack(
     string RelativePath,
     string AbsolutePath,
     DateTimeOffset CachedAt,
-    string SearchQuery);
+    string SearchQuery,
+    string Source = "lrclib");
+
+public sealed record LyricsCandidate(
+    string Title,
+    string Artist,
+    string Album,
+    double? Duration,
+    string Lyrics);
 
 public sealed class LrclibCacheFile
 {

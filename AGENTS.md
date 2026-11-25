@@ -48,6 +48,8 @@ There are **no tests** in this repository. Verify changes with `dotnet build`, t
 | `LrclibCacheDirectory` | `lrclib-cache` | LRCLIB cached lyric files |
 | `LrclibCacheAutoCleanMaxAgeDays` | `3` | Auto-clean age |
 | `LrclibCacheAutoCleanCheckIntervalHours` | `1` | Auto-clean interval |
+| `EnableQqMusicSearch` | `true` | Also search QQ Music (unofficial API) when a local search is empty |
+| `EnableKuGouSearch` | `true` | Also search KuGou (unofficial API) when a local search is empty |
 | `AdminPasswordHash` | `""` | Versioned PBKDF2-SHA256 hash; empty = admin disabled |
 | `AdminPassword` | `""` | Legacy fallback (plaintext); logged as a warning |
 
@@ -64,7 +66,8 @@ All source `.cs` files live at the repository root (no `src/` folder).
 | `LyricsIndex.cs` | Folder scan, catalog load/save, file-name metadata inference, search + weighted scoring, admin update |
 | `PendingSubmissionStore.cs` | Submit/approve/reject flow, path sanitization, 2h rate limiting |
 | `LrclibCacheStore.cs` | LRCLIB cached track CRUD, approve (copies into lyrics dir), reject, expiry cleanup |
-| `LrclibSearchService.cs` | Background HTTP search against `https://lrclib.net/api/search` |
+| `LrclibSearchService.cs` | Runs every enabled `ILyricsProvider` in the background and caches hits (deduped for 10 min per query) |
+| `ILyricsProvider.cs` / `LrclibProvider.cs` / `QqMusicProvider.cs` / `KuGouProvider.cs` | Lyrics sources; cached tracks carry a `Source` (`lrclib`, `qq`, `kugou`) and live under `<cache dir>/<source>/` |
 | `LrclibCacheAutoCleanService.cs` | `IHostedService` timer that prunes expired cache tracks |
 | `TrayIconService.cs` | `IHostedService` STA thread running the Windows `NotifyIcon` |
 | `AdminAuthService.cs` | Admin login sessions + `AdminPasswordHasher` (PBKDF2-SHA256) |

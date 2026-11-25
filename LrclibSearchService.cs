@@ -1,26 +1,24 @@
-using System.Text.Json;
+using System.Collections.Concurrent;
 
 namespace Lyrictified.Server;
 
 public sealed class LrclibSearchService
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
+    private static readonly TimeSpan RecentSearchWindow = TimeSpan.FromMinutes(10);
 
-    private readonly HttpClient _httpClient;
+    private readonly IEnumerable<ILyricsProvider> _providers;
     private readonly LrclibCacheStore _cacheStore;
     private readonly LyricsIndex _index;
     private readonly ILogger<LrclibSearchService> _logger;
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _recentSearches = new();
 
-    public LrclibSearchService(LrclibCacheStore cacheStore, LyricsIndex index, ILogger<LrclibSearchService> logger)
+    public LrclibSearchService(
+        IEnumerable<ILyricsProvider> providers,
+        LrclibCacheStore cacheStore,
+        LyricsIndex index,
+        ILogger<LrclibSearchService> logger)
     {
-        _httpClient = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(15)
-        };
-        _httpClient.DefaultRequestHeaders.Add("User-Agent", "Lyrictified-Server/1.0");
+        _providers = providers;
         _cacheStore = cacheStore;
         _index = index;
         _logger = logger;
@@ -34,7 +32,22 @@ public sealed class LrclibSearchService
             return;
         }
 
-        _ = Task.Run(async () => await SearchAndCacheAsync(query, request));
+        var key = LyricsIndex.Normalize(query);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var stale in _recentSearches.Where(entry => now - entry.Value > RecentSearchWindow))
+        {
+            _recentSearches.TryRemove(stale.Key, out _);
+        }
+
+        if (!_recentSearches.TryAdd(key, now))
+        {
+            return;
+        }
+
+        foreach (var provider in _providers.Where(provider => provider.Enabled))
+        {
+            _ = Task.Run(async () => await SearchAndCacheAsync(provider, query, request));
+        }
     }
 
     private static string BuildSearchQuery(SearchRequest request)
@@ -57,74 +70,59 @@ public sealed class LrclibSearchService
         return "";
     }
 
-    private async Task SearchAndCacheAsync(string query, SearchRequest originalRequest)
+    private async Task SearchAndCacheAsync(ILyricsProvider provider, string query, SearchRequest originalRequest)
     {
+        var source = provider.Source;
+
         try
         {
-            _logger.LogInformation("Starting LRCLIB background search for query: {Query}", query);
+            _logger.LogInformation("Starting {Source} background search for query: {Query}", source, query);
 
             var title = originalRequest.Song ?? originalRequest.Query ?? "";
             var artist = originalRequest.Artist ?? "";
 
             if (!string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(artist))
             {
-                if (_cacheStore.IsAlreadyCachedOrIndexed(title, artist, _index))
+                if (_cacheStore.IsAlreadyCachedOrIndexed(title, artist, _index, source))
                 {
-                    _logger.LogInformation("LRCLIB search skipped for {Artist} - {Title}: already cached or indexed", artist, title);
+                    _logger.LogInformation("{Source} search skipped for {Artist} - {Title}: already cached or indexed", source, artist, title);
                     return;
                 }
             }
 
-            var url = $"https://lrclib.net/api/search?q={Uri.EscapeDataString(query)}";
-            var response = await _httpClient.GetAsync(url);
-
-            if (!response.IsSuccessStatusCode)
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var candidate = await provider.FindAsync(title, artist, query, timeout.Token);
+            if (candidate is null)
             {
-                _logger.LogWarning("LRCLIB search failed with status {StatusCode} for query: {Query}", response.StatusCode, query);
+                _logger.LogInformation("No {Source} synced lyrics for query: {Query}", source, query);
                 return;
             }
 
-            var json = await response.Content.ReadAsStringAsync();
-            var tracks = JsonSerializer.Deserialize<List<LrclibApiTrack>>(json, JsonOptions);
-
-            if (tracks is null || tracks.Count == 0)
+            if (_cacheStore.IsAlreadyCachedOrIndexed(candidate.Title, candidate.Artist, _index, source))
             {
-                _logger.LogInformation("No LRCLIB results for query: {Query}", query);
+                _logger.LogInformation("{Source} search skipped for {Artist} - {Title}: already cached or indexed after search", source, candidate.Artist, candidate.Title);
                 return;
             }
 
-            var bestTrack = tracks.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.SyncedLyrics));
-            if (bestTrack is null)
-            {
-                _logger.LogInformation("LRCLIB results found but none have synced lyrics for query: {Query}", query);
-                return;
-            }
-
-            var album = bestTrack.AlbumName ?? "Singles";
-
-            if (_cacheStore.IsAlreadyCachedOrIndexed(bestTrack.Name, bestTrack.ArtistName, _index))
-            {
-                _logger.LogInformation("LRCLIB search skipped for {Artist} - {Title}: already cached or indexed after search", bestTrack.ArtistName, bestTrack.Name);
-                return;
-            }
-
+            var album = string.IsNullOrWhiteSpace(candidate.Album) ? "Singles" : candidate.Album;
             var cached = _cacheStore.Add(
-                bestTrack.Name,
-                bestTrack.ArtistName,
+                candidate.Title,
+                candidate.Artist,
                 album,
-                bestTrack.Duration,
+                candidate.Duration,
                 "lrc",
-                bestTrack.SyncedLyrics!,
-                query);
+                candidate.Lyrics,
+                query,
+                source);
 
             if (cached is not null)
             {
-                _logger.LogInformation("LRCLIB cache successful: {TrackId} ({Artist} - {Title})", cached.Id, cached.Artist, cached.Title);
+                _logger.LogInformation("{Source} cache successful: {TrackId} ({Artist} - {Title})", source, cached.Id, cached.Artist, cached.Title);
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "LRCLIB background search failed for query: {Query}", query);
+            _logger.LogError(ex, "{Source} background search failed for query: {Query}", source, query);
         }
     }
 }

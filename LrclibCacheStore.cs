@@ -37,7 +37,7 @@ public sealed class LrclibCacheStore
         }
     }
 
-    public bool IsAlreadyCachedOrIndexed(string title, string artist, LyricsIndex index)
+    public bool IsAlreadyCachedOrIndexed(string title, string artist, LyricsIndex index, string? source = null)
     {
         var normalizedTitle = LyricsIndex.Normalize(title);
         var normalizedArtist = LyricsIndex.Normalize(artist);
@@ -45,6 +45,7 @@ public sealed class LrclibCacheStore
         lock (_lock)
         {
             if (_file.Tracks.Any(track =>
+                (source is null || track.Source.Equals(source, StringComparison.OrdinalIgnoreCase)) &&
                 LyricsIndex.Normalize(track.Title) == normalizedTitle &&
                 LyricsIndex.Normalize(track.Artist) == normalizedArtist))
             {
@@ -59,7 +60,7 @@ public sealed class LrclibCacheStore
             LyricsIndex.Normalize(result.Artist) == normalizedArtist);
     }
 
-    public LrclibCachedTrack? Add(string title, string artist, string album, double? duration, string format, string lyrics, string searchQuery)
+    public LrclibCachedTrack? Add(string title, string artist, string album, double? duration, string format, string lyrics, string searchQuery, string source = "lrclib")
     {
         var safeArtist = SafePathPart(artist);
         var safeAlbum = SafePathPart(album);
@@ -75,7 +76,7 @@ public sealed class LrclibCacheStore
             relativePath = Path.Combine(safeArtist, $"{safeTitle} - {safeArtist}.{format}").Replace('\\', '/');
         }
 
-        var absolutePath = Path.GetFullPath(Path.Combine(_settings.LrclibCacheDirectory, relativePath));
+        var absolutePath = Path.GetFullPath(Path.Combine(_settings.LrclibCacheDirectory, SafePathPart(source), relativePath));
         var root = Path.GetFullPath(_settings.LrclibCacheDirectory);
         if (!absolutePath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
         {
@@ -85,7 +86,7 @@ public sealed class LrclibCacheStore
         lock (_lock)
         {
             var existing = _file.Tracks.FirstOrDefault(track =>
-                track.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase));
+                track.AbsolutePath.Equals(absolutePath, StringComparison.OrdinalIgnoreCase));
             if (existing is not null)
             {
                 return null;
@@ -104,11 +105,12 @@ public sealed class LrclibCacheStore
                 RelativePath: relativePath,
                 AbsolutePath: absolutePath,
                 CachedAt: DateTimeOffset.UtcNow,
-                SearchQuery: searchQuery);
+                SearchQuery: searchQuery,
+                Source: source);
 
             _file.Tracks.Add(track);
             Save();
-            _logger.LogInformation("Cached LRCLIB track {TrackId} ({Artist} - {Title}) to {RelativePath}", track.Id, artist, title, relativePath);
+            _logger.LogInformation("Cached {Source} track {TrackId} ({Artist} - {Title}) to {RelativePath}", source, track.Id, artist, title, relativePath);
             return track;
         }
     }
@@ -130,6 +132,7 @@ public sealed class LrclibCacheStore
                 throw new InvalidOperationException("Resolved approval path escaped the lyrics directory.");
             }
 
+            var cacheRoot = Path.GetFullPath(_settings.LrclibCacheDirectory);
             Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
             File.Copy(track.AbsolutePath, targetPath, overwrite: true);
 
@@ -144,7 +147,7 @@ public sealed class LrclibCacheStore
                 }
 
                 var dir = Path.GetDirectoryName(track.AbsolutePath);
-                while (dir is not null && dir.Length > root.Length && Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                while (dir is not null && dir.Length > cacheRoot.Length && Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
                 {
                     Directory.Delete(dir);
                     dir = Path.GetDirectoryName(dir);
@@ -155,7 +158,7 @@ public sealed class LrclibCacheStore
                 _logger.LogWarning(ex, "Failed to clean up cached file {AbsolutePath} after approval", track.AbsolutePath);
             }
 
-            _logger.LogInformation("Approved LRCLIB cache {TrackId} as {RelativePath}", track.Id, track.RelativePath);
+            _logger.LogInformation("Approved cached lyrics {TrackId} as {RelativePath}", track.Id, track.RelativePath);
             return track;
         }
     }
@@ -193,7 +196,7 @@ public sealed class LrclibCacheStore
                 _logger.LogWarning(ex, "Failed to clean up cached file {AbsolutePath} after rejection", track.AbsolutePath);
             }
 
-            _logger.LogInformation("Rejected LRCLIB cache {TrackId}", track.Id);
+            _logger.LogInformation("Rejected cached lyrics {TrackId}", track.Id);
             return track;
         }
     }

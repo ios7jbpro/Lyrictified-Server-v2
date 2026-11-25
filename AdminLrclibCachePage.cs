@@ -8,7 +8,7 @@ public static class AdminLrclibCachePage
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lyrictified LRCLIB Cache</title>
+  <title>Lyrictified Lyrics Cache</title>
   <style>
     :root { color-scheme: light; font-family: Segoe UI, system-ui, sans-serif; }
     * { box-sizing: border-box; }
@@ -49,7 +49,7 @@ public static class AdminLrclibCachePage
 </head>
 <body>
   <header>
-    <h1>LRCLIB Cache</h1>
+    <h1>Lyrics Cache</h1>
     <div class="header-actions">
       <a class="button secondary" href="/admin">Back to admin</a>
       <form method="post" action="/admin/logout"><button class="secondary">Log out</button></form>
@@ -109,10 +109,14 @@ public static class AdminLrclibCachePage
       }
     }
 
+    function sourceLabel(source) {
+      return { qq: "QQ Music", kugou: "KuGou", lrclib: "LRCLIB" }[source || "lrclib"] || source;
+    }
+
     function render() {
       list.innerHTML = "";
       if (tracks.length === 0) {
-        list.innerHTML = `<div class="empty">No cached LRCLIB tracks.</div>`;
+        list.innerHTML = `<div class="empty">No cached tracks.</div>`;
         return;
       }
 
@@ -126,6 +130,7 @@ public static class AdminLrclibCachePage
                 <span>${escapeHtml(track.title)}</span>
                 <span class="artist">${escapeHtml(track.artist)}</span>
                 <span class="badge">lrc</span>
+                <span class="badge">${escapeHtml(sourceLabel(track.source))}</span>
               </div>
               <div class="meta">
                 Album: ${escapeHtml(track.album || "Singles")} &middot;
