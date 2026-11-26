@@ -12,6 +12,8 @@ public sealed class LyricsIndex
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
+    private static readonly Regex EastAsianTitleScript = new(
+        @"[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]");
 
     private readonly Lock _lock = new();
     private readonly LyrictifiedSettings _settings;
@@ -140,29 +142,39 @@ public sealed class LyricsIndex
 
     public IReadOnlyList<SearchResult> Search(SearchRequest request)
     {
+        var requestSearchText = RequestSearchText(request);
+        var songAliases = BilingualTitleAliases(request.Song);
+        var queryAliases = BilingualTitleAliases(request.Query);
+
         lock (_lock)
         {
             return _lyrics
-                .Select(file => new SearchResult(
-                    file.Id,
-                    file.Title,
-                    file.Artist,
-                    file.Album,
-                    file.Format,
-                    file.RelativePath,
-                    file.Rating,
-                    file.Tags,
-                    file.Ignore,
-                    file.Reverse,
-                    file.IgnorePatterns,
-                    file.Offset,
-                    Score(file, request)))
-                .Where(result => result.Score > 0)
-                .OrderByDescending(result => result.Score)
-                .ThenByDescending(result => result.Rating)
-                .ThenBy(result => result.Artist)
-                .ThenBy(result => result.Title)
+                .Select(file =>
+                {
+                    var (score, isAliasMatch) = Score(file, request, requestSearchText, songAliases, queryAliases);
+                    return (File: file, Score: score, IsAliasMatch: isAliasMatch);
+                })
+                .Where(match => match.Score > 0)
+                .OrderBy(match => match.IsAliasMatch)
+                .ThenByDescending(match => match.Score)
+                .ThenByDescending(match => match.File.Rating)
+                .ThenBy(match => match.File.Artist)
+                .ThenBy(match => match.File.Title)
                 .Take(request.Limit)
+                .Select(match => new SearchResult(
+                    match.File.Id,
+                    match.File.Title,
+                    match.File.Artist,
+                    match.File.Album,
+                    match.File.Format,
+                    match.File.RelativePath,
+                    match.File.Rating,
+                    match.File.Tags,
+                    match.File.Ignore,
+                    match.File.Reverse,
+                    match.File.IgnorePatterns,
+                    match.File.Offset,
+                    match.Score))
                 .ToArray();
         }
     }
@@ -702,12 +714,98 @@ public sealed class LyricsIndex
             && !fileName.Contains(".offset.", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static int Score(LyricFile file, SearchRequest request)
+    private static (int Score, bool IsAliasMatch) Score(
+        LyricFile file, SearchRequest request, string requestSearchText, string[] songAliases, string[] queryAliases)
+    {
+        var score = ScoreRequest(file, request, requestSearchText);
+        var isAliasMatch = false;
+        if (score == 0 && (songAliases.Length > 0 || queryAliases.Length > 0))
+        {
+            var title = NormalizeQuery(file.Title);
+            var songMatches = songAliases.Contains(title);
+            var queryMatches = queryAliases.Contains(title);
+            if (songMatches || queryMatches)
+            {
+                var aliasRequest = request with
+                {
+                    Song = songMatches ? title : request.Song,
+                    Query = queryMatches ? title : request.Query
+                };
+                score = ScoreRequest(file, aliasRequest, RequestSearchText(aliasRequest));
+                isAliasMatch = true;
+            }
+        }
+
+        // Admin patterns still inspect the full request, including the other title.
+        return (score > 0 && PassesAdminPatterns(file, requestSearchText) ? score : 0, isAliasMatch);
+    }
+
+    private static string[] BilingualTitleAliases(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return [];
+        }
+
+        var depth = 0;
+        var separator = -1;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var character = value[i];
+            if (character is '(' or '[' or '（' or '［')
+            {
+                depth++;
+            }
+            else if (IsTitleBracketClose(character))
+            {
+                if (--depth < 0)
+                {
+                    return [];
+                }
+            }
+            else if (depth == 0 && character is ('-' or '–' or '—')
+                && i > 0 && i + 1 < value.Length && char.IsWhiteSpace(value[i - 1]) && char.IsWhiteSpace(value[i + 1]))
+            {
+                if (separator >= 0)
+                {
+                    return [];
+                }
+
+                separator = i;
+            }
+        }
+
+        if (depth != 0 || separator < 0)
+        {
+            return [];
+        }
+
+        var firstPart = value[..separator].TrimEnd();
+        var secondPart = value[(separator + 1)..].TrimEnd();
+        var first = NormalizeQuery(firstPart);
+        var second = NormalizeQuery(secondPart);
+        if (!first.Any(char.IsLetter) || !second.Any(char.IsLetter)
+            || EastAsianTitleScript.IsMatch(first) == EastAsianTitleScript.IsMatch(second))
+        {
+            return [];
+        }
+
+        // Do not treat a bare title as an alias for a separately qualified version.
+        if (IsTitleBracketClose(firstPart[^1]) != IsTitleBracketClose(secondPart[^1]))
+        {
+            return [];
+        }
+
+        return [first, second];
+    }
+
+    private static bool IsTitleBracketClose(char character) => character is ')' or ']' or '）' or '］';
+
+    private static int ScoreRequest(LyricFile file, SearchRequest request, string requestSearchText)
     {
         var score = 0;
-        var requestSearchText = RequestSearchText(request);
 
-        if (!PassesAdminSearchRules(file, requestSearchText))
+        if (HasTokenOutsideAllowedText(requestSearchText, file.ExactSearchText))
         {
             return 0;
         }
@@ -768,13 +866,8 @@ public sealed class LyricsIndex
         return score > 0 ? score + file.Rating : 0;
     }
 
-    private static bool PassesAdminSearchRules(LyricFile file, string requestSearchText)
+    private static bool PassesAdminPatterns(LyricFile file, string requestSearchText)
     {
-        if (HasTokenOutsideAllowedText(requestSearchText, file.ExactSearchText))
-        {
-            return false;
-        }
-
         if (!file.Ignore)
         {
             return true;

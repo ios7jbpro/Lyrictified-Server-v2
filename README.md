@@ -172,6 +172,8 @@ Artist search is only valid when `song` or `q` is also provided. `/search?artist
 When `song`, `artist`, or `album` are provided as separate fields, each provided field must match. For example, `/search?song=Blue&artist=YOASOBI` will not return another YOASOBI song just because the artist matches.
 For broad `q` searches, the query must match the title or tags. `/search?q=YOASOBI` will not return every YOASOBI file by artist alone.
 
+For dash-separated bilingual titles such as `ray (超かぐや姫！ Version) - ray (Cosmic Princess Kaguya! Version)`, `song` or a title-only `q` can also match a complete local title on either side when only one side contains Chinese, Japanese, or Korean characters. Matches against the full request come first, and any supplied artist or album must still match.
+
 The console prints request logs while the server is running. Raw lyric file responses and admin pages are not dumped into the log body, but their path, status code, and timing are still logged.
 
 Get raw lyrics:
@@ -372,7 +374,7 @@ Use this when two lyric files are both related to the same song but should win f
 
 Admin search rules:
 
-- `Exact`: rejects the file if the request contains words outside that file's title, artist, or tags.
+- `Exact`: rejects the file if the request contains words outside that file's title, artist, or tags. For a recognized bilingual title pair, the matching title is checked instead of the pair.
 - `Ignore`: enables wildcard patterns that can exclude or require requests.
 - `Reverse`: changes ignore patterns from "exclude matching requests" to "only include matching requests".
 
