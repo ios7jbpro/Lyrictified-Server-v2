@@ -1,4 +1,4 @@
-# Lyrictified Server
+# Lyrictified Server v2
 
 A cloud-first lyrics server for `.ttml`, `.lrc`, and `.elrc` files. It runs on .NET 10 and keeps the existing search, raw download, submission, and admin routes.
 
@@ -7,6 +7,12 @@ A cloud-first lyrics server for `.ttml`, `.lrc`, and `.elrc` files. It runs on .
 - Saves matched cloud lyrics and recording metadata to disk, even if the first client disconnects.
 - Uses the local library only as a search fallback; cloud results do not go through admin approval.
 - Keeps the public search and submission pages, the password-protected admin pages, and request logging.
+
+## Why v1 is deprecated
+
+[Lyrictified Server v1](https://github.com/ios7jbpro/Lyrictified-Server) was built as a Windows-first server for a local, manually curated lyrics library. That works well when you supply the lyrics yourself, but it can't reliably serve a song that isn't already in the library: the operator has to add a file or approve a submission first.
+
+V1 is now a legacy option for existing self-hosters who want to keep that local-library workflow. It is not recommended for new deployments. Use v2 for new self-hosted or shared instances: it checks cloud results against recording metadata, serves matching lyrics without waiting for admin approval, and saves them for future requests. Your local library still works as a fallback.
 
 ## Run
 

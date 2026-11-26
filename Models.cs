@@ -17,7 +17,7 @@ public sealed record LyrictifiedSettings
     public bool EnableQqMusicSearch { get; init; } = true;
     public bool EnableKuGouSearch { get; init; } = true;
     public bool EnableTrayIcon { get; init; } = true;
-    public string MusicBrainzUserAgent { get; init; } = "Lyrictified-Server/2.0 (https://github.com/ios7jbpro/Lyrictified-Server)";
+    public string MusicBrainzUserAgent { get; init; } = "Lyrictified-Server/2.0 (https://github.com/ios7jbpro/Lyrictified-Server-v2)";
     public string AdminPasswordHash { get; init; } = "";
     public string AdminPassword { get; init; } = "";
 }
