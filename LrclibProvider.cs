@@ -13,22 +13,33 @@ public sealed class LrclibProvider(HttpClient httpClient) : ILyricsProvider
 
     public bool Enabled => true;
 
-    public async Task<LyricsCandidate?> FindAsync(string title, string artist, string query, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ProviderTrack>> SearchAsync(SearchRequest request, CancellationToken cancellationToken)
     {
-        var response = await httpClient.GetAsync($"https://lrclib.net/api/search?q={Uri.EscapeDataString(query)}", cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        var query = !string.IsNullOrWhiteSpace(request.Song)
+            ? $"track_name={Uri.EscapeDataString(request.Song)}&artist_name={Uri.EscapeDataString(request.Artist ?? "")}"
+            : $"q={Uri.EscapeDataString(request.ProviderQuery)}";
+        var tracks = await SearchAsync(query, cancellationToken);
+        if (tracks.Count == 0 && !string.IsNullOrWhiteSpace(request.Song))
         {
-            throw new HttpRequestException($"LRCLIB search failed with status {response.StatusCode}");
+            tracks = await SearchAsync($"q={Uri.EscapeDataString(request.ProviderQuery)}", cancellationToken);
         }
 
-        var json = await response.Content.ReadAsStringAsync(cancellationToken);
-        var tracks = JsonSerializer.Deserialize<List<LrclibApiTrack>>(json, JsonOptions);
-        var best = tracks?.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.SyncedLyrics));
-        if (best is null)
-        {
-            return null;
-        }
+        return tracks;
+    }
 
-        return new LyricsCandidate(best.Name, best.ArtistName, best.AlbumName, best.Duration, best.SyncedLyrics!);
+    public Task<string?> DownloadAsync(ProviderTrack track, CancellationToken cancellationToken) => Task.FromResult(track.Lyrics);
+
+    private async Task<IReadOnlyList<ProviderTrack>> SearchAsync(string query, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync($"https://lrclib.net/api/search?{query}", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var tracks = await JsonSerializer.DeserializeAsync<List<LrclibApiTrack>>(stream, JsonOptions, cancellationToken)
+            ?? throw new JsonException("LRCLIB returned no search result list.");
+        return tracks.Where(track => track.Id > 0 && !track.Instrumental && LyricsProviderHelper.HasTimestamps(track.SyncedLyrics))
+            .Select(track => new ProviderTrack(track.Id.ToString(),
+                new TrackIdentity(string.IsNullOrWhiteSpace(track.TrackName) ? track.Name : track.TrackName,
+                    track.ArtistName, [track.AlbumName], track.Duration), Lyrics: track.SyncedLyrics))
+            .ToArray();
     }
 }

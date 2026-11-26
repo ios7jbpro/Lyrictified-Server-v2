@@ -1,0 +1,159 @@
+using System.Net;
+using Lyrictified.Server;
+using Microsoft.Extensions.Logging.Abstractions;
+
+var folder = Directory.CreateTempSubdirectory("lyrictified-tests-");
+try
+{
+    var index = new LyricsIndex(new LyrictifiedSettings { LyricsDirectory = folder.FullName, CatalogPath = Path.Combine(folder.FullName, "catalog.json") },
+        NullLogger<LyricsIndex>.Instance);
+    var albumFolder = Directory.CreateDirectory(Path.Combine(folder.FullName, "Fleetwood Mac", "Rumours"));
+    File.WriteAllText(Path.Combine(albumFolder.FullName, "The Chain.lrc"), "[00:00.00]local test lyrics");
+    index.Refresh();
+    using var downloads = new CloudLyricsDownloads();
+
+    var chain = new TrackIdentity("The Chain", "Fleetwood Mac", ["Rumours"], 271);
+    var request = new SearchRequest(null, "The Chain", "Fleetwood Mac", "Rumours", 10);
+    var qq = new FakeProvider("qq", [new("wrong", chain with { Title = "The Chain (Live)" }), new("right", chain)], "<tt>QQ</tt>");
+    var kugou = new FakeProvider("kugou", [new("kg", chain)], "<tt>KuGou</tt>");
+    var lrclib = new FakeProvider("lrclib", [new("lrc", chain)], "[00:00.00]LRCLIB");
+    var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    qq.BeforeSearch = async _ => { began.SetResult(); await slow.Task; };
+    var metadata = new FakeMetadata([chain]);
+    var pending = Resolve(request, metadata, lrclib, kugou, qq);
+    await began.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(lrclib.Searches == 1 && kugou.Searches == 1 && metadata.Searches == 0 && !pending.IsCompleted,
+        "All provider searches start before metadata, which waits for the slowest provider.");
+    slow.SetResult();
+    var result = (await pending).Results.Single();
+    Check(result.Id.StartsWith("qq-") && result.Format == "ttml" && qq.Downloads.SequenceEqual(["right"]),
+        "A slow QQ match wins, but a live version is not downloaded.");
+    Check(downloads.Find(result.Id)?.Content.SequenceEqual("<tt>QQ</tt>"u8.ToArray()) == true, "Raw id serves the exact selected TTML.");
+
+    qq.BeforeSearch = null;
+    qq.Lyrics = null;
+    Check((await Resolve(request, metadata, qq, kugou, lrclib)).Results.Single().Id.StartsWith("kugou-"), "No QQ TTML falls back to KuGou.");
+    kugou.Lyrics = null;
+    Check((await Resolve(request, metadata, qq, kugou, lrclib)).Results.Single().Format == "lrc", "No cloud TTML falls back to LRCLIB LRC.");
+    Check(!(await Resolve(request, metadata, qq, kugou)).Results.Single().Id.Contains('-'), "Matching local album is last resort.");
+
+    var bilingual = new TrackIdentity("夜に駆ける (Yoru ni Kakeru)", "YOASOBI", ["THE BOOK"], 263);
+    var transliterated = new SearchRequest(null, "Yoru ni Kakeru", "YOASOBI", null, 10);
+    var canonicalLrc = new FakeProvider("lrclib", [], "[00:00.00]canonical")
+    {
+        Find = req => req.Song == bilingual.Title ? [new("canonical", bilingual with { Title = "夜に駆ける" })] : []
+    };
+    Check((await Resolve(transliterated, new FakeMetadata([bilingual]), canonicalLrc)).Results.Count == 1
+        && canonicalLrc.Searches == 2, "Metadata alias triggers a retry using the canonical title.");
+    Check(TrackMatcher.CompareRequest(new SearchRequest(null, "ray (超かぐや姫！ Version) - ray (Cosmic Princess Kaguya! Version)",
+        "BUMP OF CHICKEN", null, 10), new TrackIdentity("ray (Cosmic Princess Kaguya! Version)", "BUMP OF CHICKEN", [], 220)).Score > 0,
+        "A translated version label matches either side of a bilingual title.");
+    Check(TrackMatcher.CompareRequest(new SearchRequest(null, "BÉLIEVÉ (feat. Someone)", "Florence", null, 10),
+        new TrackIdentity("Believe", "Florence, Someone", [], 200)).Score > 0, "Normalize accents, featured credits and leading artist credits.");
+    Check(TrackMatcher.SameRecording(chain, chain with { Title = "The Chain (2011 Remaster)", Duration = 269 })
+        && !TrackMatcher.SameRecording(chain, chain with { Title = "The Chain (2011 Remaster)", Duration = 355 }),
+        "A remaster label alone is harmless; a conflicting duration isn't.");
+    Check(!TrackMatcher.SameRecording(chain with { Artist = "Artist, First Guest" }, chain with { Artist = "Artist, Second Guest" }),
+        "Different explicit featured artists are not interchangeable.");
+    Check(TrackMatcher.CompareRequest(new SearchRequest("Fleetwood Mac The Chain", null, null, null, 10), chain).Score > 0,
+        "Free-text title plus artist works.");
+    Check(TrackMatcher.CompareRequest(new SearchRequest("Fleetwood Mac", null, null, null, 10), chain).Score == 0,
+        "Artist-only free text does not select an unrelated song.");
+
+    var typo = new SearchRequest(null, "The Chian", "Fleetwood Mac", null, 10);
+    var canonicalQq = new FakeProvider("qq", [new("chain", chain)], "<tt>QQ</tt>");
+    Check((await Resolve(typo, new FakeMetadata([chain]), canonicalQq)).Results.Count == 1, "Metadata corroborates a small title typo.");
+    Check((await Resolve(typo, new FakeMetadata([]), canonicalQq)).Results.Count == 0, "Uncorroborated typo is not a match.");
+    Check((await Resolve(typo, new FakeMetadata([]), canonicalQq, lrclib)).Results.Count == 1, "Independent providers can corroborate a typo.");
+    var alternateDuration = new FakeProvider("qq", [new("alternate", chain with { Duration = 353 })], "<tt>wrong</tt>");
+    Check((await Resolve(request, new FakeMetadata([chain]), alternateDuration, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+        "MusicBrainz duration vetoes an uncorroborated alternate recording.");
+    var secondAlternate = new FakeProvider("kugou", [new("alt", chain with { Duration = 353 })], "<tt>also wrong</tt>");
+    Check((await Resolve(request, metadata, alternateDuration, secondAlternate, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+        "Alternate durations cannot override a verified duration on the requested release.");
+    Check((await Resolve(request with { Duration = 271 }, metadata, alternateDuration, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+        "An explicit duration rejects a conflicting result.");
+
+    var missing = request with { Song = "Not a real track" };
+    Check(await Resolve(missing, new FakeMetadata([]), qq, lrclib) is { Results.Count: 0, Incomplete: false }, "A confirmed miss is not an outage.");
+    qq.BeforeSearch = _ => throw new HttpRequestException("test upstream error");
+    Check(await Resolve(missing, new FakeMetadata([]), qq, lrclib) is { Results.Count: 0, Incomplete: true }, "An upstream failure is not a confirmed miss.");
+    Check((await Resolve(request, new FakeMetadata([], Fail: true), qq, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+        "A strong direct match works when MusicBrainz and QQ are unavailable.");
+
+    using var brainz = new MusicBrainzMetadata(new HttpClient(new JsonHandler("""
+        {"recordings":[{"title":"The Chain","length":271000,"artist-credit":[{"name":"Fleetwood Mac"}],"releases":[{"title":"Rumours"}],"aliases":[{"name":"Alias"}]}]}
+        """)));
+    var recording = (await brainz.SearchAsync(request, default)).Single();
+    Check(recording.Duration == 271 && recording.TitleAliases!.Contains("Alias") && recording.Album == "Rumours", "Parse MusicBrainz metadata.");
+
+    using var lrcClient = new HttpClient(new JsonHandler("""
+        [{"id":12,"trackName":"The Chain","artistName":"Fleetwood Mac","albumName":"Rumours","duration":271,"syncedLyrics":"[00:01.00]test"},
+         {"id":13,"trackName":"The Chain","plainLyrics":"not synced"}]
+        """));
+    var lrcProvider = new LrclibProvider(lrcClient);
+    var hit = (await lrcProvider.SearchAsync(request, default)).Single();
+    Check(hit.Id == "12" && await lrcProvider.DownloadAsync(hit, default) == "[00:01.00]test", "LRCLIB returns only synced LRC.");
+
+    Console.WriteLine("Cloud lyrics regression checks passed.");
+
+    Task<LyricsResolution> Resolve(SearchRequest search, FakeMetadata source, params ILyricsProvider[] providers) =>
+        new CloudLyricsResolver(providers, source, index, downloads, NullLogger<CloudLyricsResolver>.Instance).ResolveAsync(search, default);
+}
+finally
+{
+    folder.Delete(recursive: true);
+}
+
+static void Check(bool condition, string message)
+{
+    if (!condition)
+    {
+        throw new Exception(message);
+    }
+}
+
+sealed class FakeProvider(string source, IReadOnlyList<ProviderTrack> tracks, string? lyrics) : ILyricsProvider
+{
+    public string Source => source;
+    public bool Enabled => true;
+    public List<string> Downloads { get; } = [];
+    public int Searches { get; private set; }
+    public string? Lyrics { get; set; } = lyrics;
+    public Func<CancellationToken, Task>? BeforeSearch { get; set; }
+    public Func<SearchRequest, IReadOnlyList<ProviderTrack>>? Find { get; init; }
+
+    public async Task<IReadOnlyList<ProviderTrack>> SearchAsync(SearchRequest request, CancellationToken cancellationToken)
+    {
+        Searches++;
+        if (BeforeSearch is not null)
+        {
+            await BeforeSearch(cancellationToken);
+        }
+        return Find?.Invoke(request) ?? tracks;
+    }
+
+    public Task<string?> DownloadAsync(ProviderTrack track, CancellationToken cancellationToken)
+    {
+        Downloads.Add(track.Id);
+        return Task.FromResult(Lyrics);
+    }
+}
+
+sealed record FakeMetadata(IReadOnlyList<TrackIdentity> Tracks, bool Fail = false) : IMusicMetadata
+{
+    public int Searches { get; private set; }
+
+    public Task<IReadOnlyList<TrackIdentity>> SearchAsync(SearchRequest request, CancellationToken cancellationToken)
+    {
+        Searches++;
+        return Fail ? Task.FromException<IReadOnlyList<TrackIdentity>>(new HttpRequestException("test metadata failure")) : Task.FromResult(Tracks);
+    }
+}
+
+sealed class JsonHandler(string json) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+}

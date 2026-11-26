@@ -4,21 +4,21 @@ Guidance for working on this codebase. Read this before making changes.
 
 ## Project Overview
 
-Lyrictified Server is a local, Windows-first lyrics server for `.lrc`, `.elrc`, and `.ttml` files. It:
+Lyrictified Server is a cloud-first lyrics server for `.lrc`, `.elrc`, and `.ttml` files. It:
 
 - Serves a public web UI (`/`, `/user`, `/submit`) for searching and downloading lyrics
 - Scans a configured lyrics folder into an in-memory index on startup
 - Persists admin-curated metadata in `data/catalog.json` (with a `.bak` backup)
 - Accepts public lyric submissions for admin review, rate-limited per submitter
-- Falls back to background LRCLIB.net searches when a local search is empty, caching results for admin review
+- Searches QQ Music, KuGou, and LRCLIB concurrently, checks recordings against MusicBrainz, and searches the local index only as a fallback
 - Provides a password-protected admin UI (`/admin`, `/admin/requests`, `/admin/lrclib-cache`)
-- Runs a Windows system-tray icon with an "Open Admin"/"Exit" context menu
+- Optionally runs a Windows system-tray icon with an "Open Admin"/"Exit" context menu
 - Logs every request (method, path, status, duration, JSON response summary) to the console
 
 ## Tech Stack
 
 - ASP.NET Core minimal hosting APIs (all endpoints defined inline in `Program.cs`, no controllers, no Razor)
-- Target framework: `net10.0-windows`, `<UseWindowsForms>true</UseWindowsForms>` (required for the tray icon — this project is Windows-only)
+- Target framework: `net10.0`, or `net10.0-windows` with Windows Forms for the optional tray icon (default on Windows; pass `-p:EnableWindowsTray=false` for a portable build)
 - C# latest features: file-scoped namespaces, primary constructors/records, raw string literals (`"""`), `Lock` class for thread safety
 - No third-party NuGet packages; only the BCL/ASP.NET Core framework
 - All UI is static HTML + vanilla JS embedded as C# `const string` raw literals in the `*Page.cs` files
@@ -31,7 +31,7 @@ dotnet run -- --hash-admin-password          # print a PBKDF2-SHA256 hash for Ad
 dotnet build                                 # compile check
 ```
 
-There are **no tests** in this repository. Verify changes with `dotnet build`, then manual smoke tests against the running server (e.g. `Invoke-RestMethod http://127.0.0.1:32145/health`).
+Verify changes with `dotnet build`, `dotnet run --project tests/Lyrictified.Server.Tests.csproj`, and smoke tests against the running server (e.g. `Invoke-RestMethod http://127.0.0.1:32145/health`).
 
 ## Configuration
 
@@ -48,9 +48,10 @@ There are **no tests** in this repository. Verify changes with `dotnet build`, t
 | `LrclibCacheDirectory` | `lrclib-cache` | LRCLIB cached lyric files |
 | `LrclibCacheAutoCleanMaxAgeDays` | `3` | Auto-clean age |
 | `LrclibCacheAutoCleanCheckIntervalHours` | `1` | Auto-clean interval |
-| `EnableQqMusicSearch` | `true` | Also search QQ Music (unofficial API) when a local search is empty |
-| `EnableKuGouSearch` | `true` | Also search KuGou (unofficial API) when a local search is empty |
-| `WordSyncedFormat` | `ttml` | Output for QQ/KuGou word-by-word lyrics: `ttml`, `elrc`, or `off` (plain LRC only) |
+| `EnableQqMusicSearch` | `true` | Enable the QQ Music provider (unofficial API) |
+| `EnableKuGouSearch` | `true` | Enable the KuGou provider (unofficial API) |
+| `MusicBrainzUserAgent` | Project name and URL | Contactable user agent for the MusicBrainz metadata service |
+| `EnableTrayIcon` | `true` | Show the tray icon when running a Windows tray build |
 | `AdminPasswordHash` | `""` | Versioned PBKDF2-SHA256 hash; empty = admin disabled |
 | `AdminPassword` | `""` | Legacy fallback (plaintext); logged as a warning |
 
@@ -67,9 +68,10 @@ All source `.cs` files live at the repository root (no `src/` folder).
 | `LyricsIndex.cs` | Folder scan, catalog load/save, file-name metadata inference, search + weighted scoring, admin update |
 | `PendingSubmissionStore.cs` | Submit/approve/reject flow, path sanitization, 2h rate limiting |
 | `LrclibCacheStore.cs` | LRCLIB cached track CRUD, approve (copies into lyrics dir), reject, expiry cleanup |
-| `LrclibSearchService.cs` | Runs every enabled `ILyricsProvider` in the background and caches hits (deduped for 10 min per query) |
-| `ILyricsProvider.cs` / `LrclibProvider.cs` / `QqMusicProvider.cs` / `KuGouProvider.cs` | Lyrics sources; cached tracks carry a `Source` (`lrclib`, `qq`, `kugou`) and live under `<cache dir>/<source>/` |
-| `QrcCrypto.cs` / `WordLyrics.cs` | QQ QRC (custom 3DES + zlib, ported from Lyricify, Apache-2.0) and KuGou KRC (XOR + zlib) decryption; QRC/KRC parsing; TTML/ELRC generation. Providers try word-synced first and fall back to LRC |
+| `CloudLyricsResolver.cs` | Public cloud-first orchestration, provider ranking, and bounded in-memory raw downloads |
+| `MusicBrainzMetadata.cs` / `TrackMatcher.cs` | Rate-limited recording metadata, title aliases and typo matching, version and duration checks |
+| `ILyricsProvider.cs` / `LrclibProvider.cs` / `QqMusicProvider.cs` / `KuGouProvider.cs` | Cloud search and lyric download adapters; new cloud results do not use the legacy admin cache |
+| `QrcCrypto.cs` / `WordLyrics.cs` | QQ QRC (custom 3DES + zlib, ported from Lyricify, Apache-2.0) and KuGou KRC (XOR + zlib) decryption; QRC/KRC parsing and TTML generation |
 | `LrclibCacheAutoCleanService.cs` | `IHostedService` timer that prunes expired cache tracks |
 | `TrayIconService.cs` | `IHostedService` STA thread running the Windows `NotifyIcon` |
 | `AdminAuthService.cs` | Admin login sessions + `AdminPasswordHasher` (PBKDF2-SHA256) |
@@ -95,8 +97,8 @@ Data/runtime directories (not source): `lyrics/`, `data/`, `lrclib-cache/`. `bin
 
 - `LyricsIndex.Refresh()` must be called after any filesystem mutation (approving a submission or cache track) so the in-memory index picks up new files. It also syncs `.offset.ext` files for any file with a nonzero `Offset`.
 - Offset files are materialized on disk next to the original (`File.offset.ext`) and served instead of the original when `Offset != 0`. `Offset` is clamped to `[-2.0, 2.0]` seconds and rounded to 1 decimal.
-- Search semantics: `album` requires `song`; `artist` alone requires `song` or `q` (else `400`). For fielded search, every provided field must match. For `q`, the query must touch the title or tags. Scores are weighted (song ×4, artist ×4, album ×3, query ×2) plus tag/rating boosts.
-- Admin per-file search rules: `Exact` (default) rejects a file if the request contains words outside its title/artist/tags; `Ignore` toggles wildcard patterns; `Reverse` flips patterns from exclude to include.
+- Search semantics: `album` requires `song`; `artist` alone requires `song` or `q` (else `400`). Cloud priority is QQ TTML, KuGou TTML, LRCLIB synced LRC, then the local index. Cloud lookup matches the recording rather than requiring the same album string. Local scoring still matches all supplied fields and uses tag/rating boosts. A confirmed miss is `404` and an incomplete miss is `503`.
+- Admin per-file search rules: `Exact` (default) rejects a file if the request contains words outside its title/artist/tags (and album for fielded album searches); `Ignore` toggles wildcard patterns; `Reverse` flips patterns from exclude to include.
 - Submissions: public submitters are limited to one per 2 hours keyed by `X-Forwarded-For` first entry, else the remote IP. Admin sessions bypass the limit and auto-approve on submit. Approved files are written under `Artist/Album/Song.ext` (with album) or `Artist/Song - Artist.ext` (without). Duplicate filenames get a `-2`, `-3`, ... suffix.
 - Admin login cookie `lyrictified_admin` is `HttpOnly`, `SameSite=Strict`, `Secure` only over HTTPS, expires after 12 hours. Sessions are in-memory (lost on restart).
 - Passwords: `AdminPasswordHash` is preferred; `AdminPassword` is a deprecated fallback and triggers warnings. Admin is disabled entirely when neither is set.

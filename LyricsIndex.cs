@@ -805,7 +805,8 @@ public sealed class LyricsIndex
     {
         var score = 0;
 
-        if (HasTokenOutsideAllowedText(requestSearchText, file.ExactSearchText))
+        var allowedText = string.IsNullOrWhiteSpace(request.Album) ? file.ExactSearchText : $"{file.ExactSearchText} {file.AlbumSearchText}";
+        if (HasTokenOutsideAllowedText(requestSearchText, allowedText))
         {
             return 0;
         }

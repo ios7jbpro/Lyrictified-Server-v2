@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <EnableWindowsTray Condition="'$(EnableWindowsTray)' == '' and '$(OS)' == 'Windows_NT'">true</EnableWindowsTray>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(EnableWindowsTray)' == 'true'">net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lyrictified.Server.csproj" />
+  </ItemGroup>
+</Project>

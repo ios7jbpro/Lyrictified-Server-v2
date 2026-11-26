@@ -15,13 +15,18 @@ public sealed record LyrictifiedSettings
     public int LrclibCacheAutoCleanCheckIntervalHours { get; init; } = 1;
     public bool EnableQqMusicSearch { get; init; } = true;
     public bool EnableKuGouSearch { get; init; } = true;
-    public string WordSyncedFormat { get; init; } = "ttml";
+    public bool EnableTrayIcon { get; init; } = true;
+    public string MusicBrainzUserAgent { get; init; } = "Lyrictified-Server/2.0 (https://github.com/ios7jbpro/Lyrictified-Server)";
     public string AdminPasswordHash { get; init; } = "";
     public string AdminPassword { get; init; } = "";
 }
 
-public sealed record SearchRequest(string? Query, string? Song, string? Artist, string? Album, int Limit)
+public sealed record SearchRequest(string? Query, string? Song, string? Artist, string? Album, int Limit, double? Duration = null)
 {
+    public string ProviderQuery => !string.IsNullOrWhiteSpace(Song)
+        ? $"{Artist} {Song}".Trim()
+        : $"{Artist} {Query}".Trim();
+
     public bool HasQuery =>
         !string.IsNullOrWhiteSpace(Query)
         || !string.IsNullOrWhiteSpace(Song)
@@ -198,13 +203,18 @@ public sealed record LrclibCachedTrack(
     string SearchQuery,
     string Source = "lrclib");
 
-public sealed record LyricsCandidate(
+public sealed record TrackIdentity(
     string Title,
     string Artist,
-    string Album,
+    IReadOnlyList<string> Albums,
     double? Duration,
-    string Lyrics,
-    string Format = "lrc");
+    IReadOnlyList<string>? TitleAliases = null,
+    string? Disambiguation = null)
+{
+    public string Album => Albums.FirstOrDefault() ?? "";
+}
+
+public sealed record ProviderTrack(string Id, TrackIdentity Identity, string? Lyrics = null);
 
 public sealed class LrclibCacheFile
 {
@@ -215,10 +225,10 @@ public sealed class LrclibApiTrack
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
+    public string TrackName { get; set; } = "";
     public string ArtistName { get; set; } = "";
     public string AlbumName { get; set; } = "";
     public double? Duration { get; set; }
     public bool Instrumental { get; set; }
-    public string? PlainLyrics { get; set; }
     public string? SyncedLyrics { get; set; }
 }

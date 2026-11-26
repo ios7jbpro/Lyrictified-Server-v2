@@ -51,11 +51,18 @@ builder.Services.AddSingleton<AdminAuthService>();
 builder.Services.AddSingleton<LyricsIndex>();
 builder.Services.AddSingleton<PendingSubmissionStore>();
 builder.Services.AddSingleton<LrclibCacheStore>();
-builder.Services.AddSingleton<ILyricsProvider>(_ => new LrclibProvider(LyricsProviderHelper.CreateClient("Lyrictified-Server/1.0")));
-builder.Services.AddSingleton<ILyricsProvider>(sp => new QqMusicProvider(LyricsProviderHelper.CreateClient(LyricsProviderHelper.BrowserUserAgent), sp.GetRequiredService<LyrictifiedSettings>(), sp.GetRequiredService<ILogger<QqMusicProvider>>()));
-builder.Services.AddSingleton<ILyricsProvider>(sp => new KuGouProvider(LyricsProviderHelper.CreateClient(LyricsProviderHelper.BrowserUserAgent), sp.GetRequiredService<LyrictifiedSettings>(), sp.GetRequiredService<ILogger<KuGouProvider>>()));
-builder.Services.AddSingleton<LrclibSearchService>();
-builder.Services.AddHostedService<TrayIconService>();
+builder.Services.AddSingleton<ILyricsProvider>(_ => new LrclibProvider(LyricsProviderHelper.CreateClient("Lyrictified-Server/2.0")));
+builder.Services.AddSingleton<ILyricsProvider>(_ => new QqMusicProvider(LyricsProviderHelper.CreateClient(LyricsProviderHelper.BrowserUserAgent), settings));
+builder.Services.AddSingleton<ILyricsProvider>(_ => new KuGouProvider(LyricsProviderHelper.CreateClient(LyricsProviderHelper.BrowserUserAgent), settings));
+builder.Services.AddSingleton<IMusicMetadata>(_ => new MusicBrainzMetadata(LyricsProviderHelper.CreateClient(settings.MusicBrainzUserAgent)));
+builder.Services.AddSingleton<CloudLyricsDownloads>();
+builder.Services.AddSingleton<CloudLyricsResolver>();
+#if WINDOWS
+if (settings.EnableTrayIcon)
+{
+    builder.Services.AddHostedService<TrayIconService>();
+}
+#endif
 builder.Services.AddHostedService<LrclibCacheAutoCleanService>();
 builder.WebHost.UseUrls($"http://{settings.BindAddress}:{settings.Port}");
 
@@ -166,16 +173,18 @@ app.MapGet("/assets/logo", (IWebHostEnvironment environment) =>
         : Results.NotFound();
 });
 
-app.MapGet("/search", (
-    LyricsIndex index,
-    LrclibSearchService lrclibSearch,
+app.MapGet("/search", async (
+    CloudLyricsResolver resolver,
     string? q,
     string? song,
     string? artist,
     string? album,
-    int? limit) =>
+    int? limit,
+    double? duration,
+    CancellationToken cancellationToken) =>
 {
-    var request = new SearchRequest(q, song, artist, album, Math.Clamp(limit ?? 20, 1, 100));
+    var request = new SearchRequest(OptionalSearchField(q), OptionalSearchField(song), OptionalSearchField(artist),
+        OptionalSearchField(album), Math.Clamp(limit ?? 20, 1, 100), duration);
     if (!request.HasQuery)
     {
         return Results.BadRequest(new { error = "Provide q, song, artist, album, or a valid combination of them." });
@@ -191,18 +200,34 @@ app.MapGet("/search", (
         return Results.BadRequest(new { error = "Artist search requires song or q. Use /search?song=...&artist=... or /search?q=artist%20song ." });
     }
 
-    var results = index.Search(request);
-
-    if (results.Count == 0)
+    if (new[] { q, song, artist, album }.Any(field => field?.Length > 250))
     {
-        lrclibSearch.TriggerBackgroundSearch(request);
+        return Results.BadRequest(new { error = "Each search field must be at most 250 characters." });
     }
 
-    return Results.Ok(new { results });
+    if (duration is { } seconds && (!double.IsFinite(seconds) || seconds <= 0))
+    {
+        return Results.BadRequest(new { error = "Duration must be a positive number of seconds." });
+    }
+
+    var resolution = await resolver.ResolveAsync(request, cancellationToken);
+    var results = resolution.Results;
+    if (results.Count > 0)
+    {
+        return Results.Ok(new { results });
+    }
+    return resolution.Incomplete
+        ? Results.Json(new { error = "Some lyrics services are unavailable. Please try again.", results }, statusCode: 503)
+        : Results.NotFound(new { error = "No matching lyrics found.", results });
 });
 
-app.MapGet("/lyrics/{id}/raw", (LyricsIndex index, string id) =>
+app.MapGet("/lyrics/{id}/raw", (LyricsIndex index, CloudLyricsDownloads downloads, string id) =>
 {
+    if (downloads.Find(id) is { } cloud)
+    {
+        return Results.File(cloud.Content, LyricContentType(cloud.Format), cloud.FileName);
+    }
+
     var file = index.Find(id);
     if (file is null)
     {
@@ -220,15 +245,17 @@ app.MapGet("/lyrics/{id}/raw", (LyricsIndex index, string id) =>
         path = offsetPath;
     }
 
-    var contentType = file.Format switch
-    {
-        "elrc" => "application/vnd.lyrictified.elrc+text",
-        "ttml" => "application/vnd.lyrictified.ttml+xml",
-        _ => "application/vnd.lyrictified.lrc+text"
-    };
-
-    return Results.File(path, contentType, Path.GetFileName(file.AbsolutePath));
+    return Results.File(path, LyricContentType(file.Format), Path.GetFileName(file.AbsolutePath));
 });
+
+static string? OptionalSearchField(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+static string LyricContentType(string format) => format switch
+{
+    "elrc" => "application/vnd.lyrictified.elrc+text",
+    "ttml" => "application/vnd.lyrictified.ttml+xml",
+    _ => "application/vnd.lyrictified.lrc+text"
+};
 
 app.MapGet("/api/submissions/status", (HttpContext context, PendingSubmissionStore submissions) =>
 {

@@ -114,6 +114,10 @@ public static class UserPage
       try {
         const response = await fetch(`/search?${params.toString()}`);
         const data = await response.json();
+        if (response.status === 404) {
+          renderResults([]);
+          return;
+        }
         if (!response.ok) {
           throw new Error(data.error || "Search failed.");
         }

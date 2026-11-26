@@ -1,18 +1,11 @@
 # Lyrictified Server
 
-A local Windows-first lyrics server for `.lrc` and `.elrc` files.
+A cloud-first lyrics server for `.ttml`, `.lrc`, and `.elrc` files. It runs on .NET 10 and keeps the existing search, raw download, submission, and admin routes.
 
-The first version is intentionally small:
-
-- Reads a chosen port from `appsettings.json`
-- Scans the configured lyrics folder into an in-memory index
-- Stores admin metadata in `data/catalog.json`
-- Searches matching `.lrc` and `.elrc` files by title, artist, path, and tags
-- Serves the raw lyric file over a local HTTP API
-- Provides a public lyrics search and download page
-- Accepts public lyric submissions for admin approval
-- Provides a password-protected admin page
-- Logs each request, response status, duration, and API response summary to the console
+- Searches QQ Music, KuGou, and LRCLIB concurrently before checking candidates against MusicBrainz.
+- Returns the first usable match in order: **QQ Music TTML → KuGou TTML → LRCLIB synced LRC → local files**.
+- Uses the local library only as a search fallback; cloud results do not go through admin approval.
+- Keeps the public search and submission pages, the password-protected admin pages, and request logging.
 
 ## Run
 
@@ -27,6 +20,10 @@ http://127.0.0.1:32145
 ```
 
 Open that URL in a browser to search and download lyrics. Use the "Log in as admin" button, or open `/admin`, to manage indexed metadata.
+
+On Linux the build is headless. To build a headless, portable binary on Windows too, run `dotnet publish -c Release -p:EnableWindowsTray=false`. The normal Windows build includes the tray icon; `Lyrictified__EnableTrayIcon=false` disables it at runtime. For hosted use, the process needs writable paths for the local catalog and submissions; use persistent storage if you want to keep them across deployments.
+
+Run the resolver regression checks with `dotnet run --project tests/Lyrictified.Server.Tests.csproj`.
 
 ## Configure
 
@@ -52,6 +49,8 @@ dotnet run -- --hash-admin-password
 ```
 
 Paste the printed value into `AdminPasswordHash`. Password hashes are versioned, salted, and verified with PBKDF2-SHA256. If an older config still uses `AdminPassword`, the server accepts it only as a legacy fallback and logs a warning so you can replace it.
+
+Set `MusicBrainzUserAgent` to a descriptive, contactable user agent for your deployment. MusicBrainz requests are cached and limited to one per second per process; coordinate that limit if you run replicas. `EnableQqMusicSearch` and `EnableKuGouSearch` can disable those upstreams. Their cloud output is always TTML; the old `WordSyncedFormat` setting is no longer used. QQ Music and KuGou use unofficial endpoints, and KuGou's song search uses plain HTTP. Check provider terms and redistribution rights before exposing a public download service.
 
 Admin changes are saved to the configured `CatalogPath`, usually:
 
@@ -134,13 +133,14 @@ Doing this is very easy! Under `Services/LocalLyricsService.cs`, find this part:
         _httpClient = new HttpClient
         {
             BaseAddress = new Uri("https://lyrictifiedserve.ios7.xyz/"),
-            Timeout = TimeSpan.FromSeconds(3)
+            Timeout = TimeSpan.FromSeconds(20)
         };
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Lyrictified/0.1");
     }
 ```
 
 Change `https://lyrictifiedserve.ios7.xyz/` to your preferred host once you got Lyrictified-Server running!
+Use a client timeout of at least 20 seconds instead of the previous 3 seconds so a slow cloud lookup can still fall back to other sources.
 
 ## API
 
@@ -163,16 +163,16 @@ GET /search?q=artist%20song
 GET /search?song=example&artist=artist
 GET /search?song=example&album=album
 GET /search?song=example&artist=artist&album=album
+GET /search?song=example&artist=artist&duration=213.4
 GET /search?song=example
 ```
 
 Album search is only valid when `song` is also provided. `/search?album=album` returns `400 Bad Request`.
 Artist search is only valid when `song` or `q` is also provided. `/search?artist=artist` returns `400 Bad Request`.
 
-When `song`, `artist`, or `album` are provided as separate fields, each provided field must match. For example, `/search?song=Blue&artist=YOASOBI` will not return another YOASOBI song just because the artist matches.
-For broad `q` searches, the query must match the title or tags. `/search?q=YOASOBI` will not return every YOASOBI file by artist alone.
+Cloud matching tolerates punctuation, accents, featured credits, and known alternate titles (including bilingual titles). Small typos need independent evidence, such as MusicBrainz or another lyrics provider. Matching checks the artist and recording version, and compares track lengths when available. `album` helps select a release without ruling out the same recording on a different release. Optional `duration` is the track length in seconds; it helps distinguish cuts with the same title and artist.
 
-For dash-separated bilingual titles such as `ray (超かぐや姫！ Version) - ray (Cosmic Princess Kaguya! Version)`, `song` or a title-only `q` can also match a complete local title on either side when only one side contains Chinese, Japanese, or Korean characters. Matches against the full request come first, and any supplied artist or album must still match.
+Successful cloud searches return one winning result in the existing `results` array. Local fallback still uses its ranked catalog results and respects `limit`. A confirmed miss returns `404` with an empty `results` array. If an upstream timed out or errored and nothing else matched, the search returns `503` instead of reporting a confirmed miss.
 
 The console prints request logs while the server is running. Raw lyric file responses and admin pages are not dumped into the log body, but their path, status code, and timing are still logged.
 
@@ -187,7 +187,9 @@ GET /lyrics/{id}/raw
 Fetching lyrics is a two-step process:
 
 1. Search for a matching lyric file.
-2. Use the returned `id` to fetch the raw `.lrc` or `.elrc` file.
+2. Use the returned `id` to fetch the raw `.ttml`, `.lrc`, or `.elrc` file.
+
+Fetch a cloud result promptly: its ID points to the exact selected lyric in a bounded, in-memory cache that expires entries after 30 minutes. If the ID expires or the server restarts, search again. If you deploy multiple instances, route the search and download to the same instance.
 
 ### 1. Search
 
@@ -204,11 +206,10 @@ GET http://127.0.0.1:32145/search?song=Yoru%20ni%20Kakeru&artist=YOASOBI
 GET http://127.0.0.1:32145/search?song=Yoru%20ni%20Kakeru&artist=YOASOBI&album=THE%20BOOK
 ```
 
-You can also provide only one field:
+You can also provide only the title:
 
 ```http
 GET http://127.0.0.1:32145/search?song=%E5%A4%9C%E3%81%AB%E9%A7%86%E3%81%91%E3%82%8B
-GET http://127.0.0.1:32145/search?artist=YOASOBI
 ```
 
 Spaces and non-English text should be URL encoded by the client. Browsers and most HTTP libraries usually do this for you when you pass query parameters normally.
@@ -258,6 +259,7 @@ The server returns one of these content types:
 ```text
 application/vnd.lyrictified.lrc+text
 application/vnd.lyrictified.elrc+text
+application/vnd.lyrictified.ttml+xml
 ```
 
 ### PowerShell Example
@@ -282,8 +284,11 @@ const searchParams = new URLSearchParams({
 const searchResponse = await fetch(`${baseUrl}/search?${searchParams}`);
 const searchData = await searchResponse.json();
 
-if (searchData.results.length === 0) {
+if (searchResponse.status === 404) {
   throw new Error("No lyrics found.");
+}
+if (!searchResponse.ok) {
+  throw new Error(searchData.error || "Lyrics search failed.");
 }
 
 const best = searchData.results[0];
@@ -374,7 +379,7 @@ Use this when two lyric files are both related to the same song but should win f
 
 Admin search rules:
 
-- `Exact`: rejects the file if the request contains words outside that file's title, artist, or tags. For a recognized bilingual title pair, the matching title is checked instead of the pair.
+- `Exact`: rejects the file if the request contains words outside that file's title, artist, or tags (and album for a fielded album search). For a recognized bilingual title pair, the matching title is checked instead of the pair.
 - `Ignore`: enables wildcard patterns that can exclude or require requests.
 - `Reverse`: changes ignore patterns from "exclude matching requests" to "only include matching requests".
 

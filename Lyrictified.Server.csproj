@@ -1,17 +1,25 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTray Condition="'$(EnableWindowsTray)' == '' and '$(OS)' == 'Windows_NT'">true</EnableWindowsTray>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(EnableWindowsTray)' == 'true'">net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UseWindowsForms>true</UseWindowsForms>
-    <ApplicationIcon>lyrictified-server.ico</ApplicationIcon>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
+    <UseWindowsForms Condition="'$(EnableWindowsTray)' == 'true'">true</UseWindowsForms>
+    <ApplicationIcon Condition="'$(EnableWindowsTray)' == 'true'">lyrictified-server.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Lyrictified.Server.Tests" />
     <None Include="lyrictified-server.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EnableWindowsTray)' != 'true'">
+    <Compile Remove="TrayIconService.cs" />
   </ItemGroup>
 
 </Project>
