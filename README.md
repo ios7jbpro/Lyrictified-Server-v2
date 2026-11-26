@@ -170,7 +170,7 @@ GET /search?song=example
 Album search is only valid when `song` is also provided. `/search?album=album` returns `400 Bad Request`.
 Artist search is only valid when `song` or `q` is also provided. `/search?artist=artist` returns `400 Bad Request`.
 
-Cloud matching tolerates punctuation, accents, featured credits, and known alternate titles (including bilingual titles). Small typos need independent evidence, such as MusicBrainz or another lyrics provider. Matching checks the artist and recording version, and compares track lengths when available. `album` helps select a release without ruling out the same recording on a different release. Optional `duration` is the track length in seconds; it helps distinguish cuts with the same title and artist.
+Cloud matching tolerates punctuation, accents, featured credits, and known alternate titles. Both sides of a recognized bilingual `song` title are searched in parallel, preserving version labels such as `Ver.` and `Version`. Small typos need independent evidence, such as MusicBrainz or another lyrics provider. Matching checks the artist and recording version, and compares track lengths when available. `album` helps select a release without ruling out the same recording on a different release. Optional `duration` is the track length in seconds; it helps distinguish cuts with the same title and artist.
 
 Successful cloud searches return one winning result in the existing `results` array. Local fallback still uses its ranked catalog results and respects `limit`. A confirmed miss returns `404` with an empty `results` array. If an upstream timed out or errored and nothing else matched, the search returns `503` instead of reporting a confirmed miss.
 

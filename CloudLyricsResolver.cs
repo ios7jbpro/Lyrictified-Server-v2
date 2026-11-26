@@ -20,19 +20,21 @@ internal sealed class CloudLyricsResolver(
 
     public async Task<LyricsResolution> ResolveAsync(SearchRequest request, CancellationToken cancellationToken)
     {
+        var queries = request.Song is { } title && TrackMatcher.BilingualParts(title) is { } aliases
+            ? aliases.Select(alias => request with { Song = alias.Trim() }).ToArray()
+            : [request];
         var searches = await Task.WhenAll(providers.Where(provider => provider.Enabled && Priority.Contains(provider.Source))
             .OrderBy(provider => Array.IndexOf(Priority, provider.Source))
-            .Select(async provider => (Provider: provider, Tracks: await TryAsync(provider.Source, "search", SearchDeadline,
-                token => provider.SearchAsync(request, token), cancellationToken))));
+            .Select(provider => SearchProviderAsync(provider, queries, cancellationToken)));
 
         var recordings = await TryAsync("MusicBrainz", "search", MetadataDeadline,
             token => metadata.SearchAsync(request, token), cancellationToken);
         var anchors = FindAnchors(request, recordings ?? []);
         var peers = searches.Where(search => search.Tracks is not null)
             .SelectMany(search => search.Tracks!.Select(track => (search.Provider.Source, track.Identity))).ToArray();
-        var incomplete = recordings is null || searches.Any(search => search.Tracks is null);
+        var incomplete = recordings is null || searches.Any(search => search.Incomplete);
 
-        foreach (var (provider, tracks) in searches)
+        foreach (var (provider, tracks, _) in searches)
         {
             if (tracks is null)
             {
@@ -42,7 +44,8 @@ internal sealed class CloudLyricsResolver(
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(DownloadDeadline);
             var ranked = Rank(request, tracks, anchors, peers, provider.Source).ToArray();
-            if (ranked.Length == 0 && CanonicalQuery(request, anchors) is { } canonical)
+            if (ranked.Length == 0 && CanonicalQuery(request, anchors) is { } canonical
+                && !queries.Any(query => TrackMatcher.SameText(query.ProviderQuery, canonical.ProviderQuery)))
             {
                 var retry = await TryAsync(provider.Source, "canonical search", token => provider.SearchAsync(canonical, token),
                     budget.Token, cancellationToken);
@@ -84,6 +87,17 @@ internal sealed class CloudLyricsResolver(
         cancellationToken.ThrowIfCancellationRequested();
         var local = index.Search(request);
         return new LyricsResolution(local, local.Count == 0 && incomplete);
+    }
+
+    private async Task<ProviderSearch> SearchProviderAsync(ILyricsProvider provider, IReadOnlyList<SearchRequest> queries,
+        CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(SearchDeadline);
+        var results = await Task.WhenAll(queries.Select(query => TryAsync(provider.Source, "search",
+            token => provider.SearchAsync(query, token), budget.Token, cancellationToken)));
+        var tracks = results.All(result => result is null) ? null : results.SelectMany(result => result ?? []).ToArray();
+        return new ProviderSearch(provider, tracks, results.Any(result => result is null));
     }
 
     private static (TrackIdentity Track, TrackMatcher.Match Match)[] FindAnchors(SearchRequest request, IReadOnlyList<TrackIdentity> tracks)
@@ -172,6 +186,7 @@ internal sealed class CloudLyricsResolver(
     }
 
     private sealed record DownloadAttempt(string? Lyrics);
+    private sealed record ProviderSearch(ILyricsProvider Provider, IReadOnlyList<ProviderTrack>? Tracks, bool Incomplete);
 }
 
 internal sealed record CloudLyricsDownload(byte[] Content, string Format, string FileName);

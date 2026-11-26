@@ -20,7 +20,7 @@ internal static partial class TrackMatcher
     [GeneratedRegex(@"[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]")]
     private static partial Regex EastAsianScript();
 
-    [GeneratedRegex(@"\b(?:live|acoustic|remix|mix|edit|instrumental|karaoke|demo|cover|remaster(?:ed)?|mono|stereo|clean|explicit|sped up|slowed|radio|version)\b|ライブ|现场|現場|伴奏|纯音乐|純音樂|版$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:live|acoustic|remix|mix|edit|instrumental|karaoke|demo|cover|remaster(?:ed)?|mono|stereo|clean|explicit|sped up|slowed|radio|version|ver)\b|ライブ|现场|現場|伴奏|纯音乐|純音樂|版$", RegexOptions.CultureInvariant)]
     private static partial Regex VersionLabel();
 
     [GeneratedRegex(@"(?<title>.+?)\s+(?<suffix>live(?: (?:at|in|from|on) .+)?|acoustic|instrumental|karaoke|demo|remix|radio edit|sped up|slowed|remaster(?:ed)?(?: \d{4})?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -154,7 +154,7 @@ internal static partial class TrackMatcher
     private static bool IsBilingualPair(string first, string second) => first.Any(char.IsLetter) && second.Any(char.IsLetter)
         && EastAsianScript().IsMatch(first) != EastAsianScript().IsMatch(second);
 
-    private static string[]? BilingualParts(string title)
+    public static string[]? BilingualParts(string title)
     {
         var parts = TitleSeparator().Split(title, 3);
         return parts.Length == 2 && IsBilingualPair(parts[0], parts[1])
@@ -216,7 +216,7 @@ internal static partial class TrackMatcher
             {
                 "ライブ" or "现场" or "現場" => "live",
                 "伴奏" or "纯音乐" or "純音樂" => "instrumental",
-                "版" => "version",
+                "版" or "ver" => "version",
                 _ => label
             };
             var detail = version.Replace(label, "", StringComparison.Ordinal).Trim();

@@ -95,6 +95,10 @@ app.Use(async (context, next) =>
     {
         await next();
     }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        // The client is gone; there's no response to send or server error to report.
+    }
     catch (Exception exception)
     {
         stopwatch.Stop();
@@ -110,30 +114,49 @@ app.Use(async (context, next) =>
     finally
     {
         stopwatch.Stop();
+        var clientDisconnected = context.RequestAborted.IsCancellationRequested;
 
         if (context.Response.Body == capturedBody)
         {
-            capturedBody.Position = 0;
-            await capturedBody.CopyToAsync(originalBody);
             context.Response.Body = originalBody;
+            if (!clientDisconnected)
+            {
+                try
+                {
+                    capturedBody.Position = 0;
+                    await capturedBody.CopyToAsync(originalBody, context.RequestAborted);
+                }
+                catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+                {
+                    clientDisconnected = true;
+                }
+            }
         }
 
-        var responseSummary = SummarizeResponse(context.Response, capturedBody);
-        var logLevel = context.Response.StatusCode >= 500
-            ? LogLevel.Error
-            : context.Response.StatusCode >= 400
-                ? LogLevel.Warning
-                : LogLevel.Information;
+        if (clientDisconnected || context.RequestAborted.IsCancellationRequested)
+        {
+            logger.LogInformation("Client disconnected from {Method} {Path}{QueryString} after {ElapsedMs}ms",
+                request.Method, request.Path, request.QueryString, stopwatch.ElapsedMilliseconds);
+        }
+        else
+        {
+            var responseSummary = SummarizeResponse(context.Response, capturedBody);
+            var logLevel = context.Response.StatusCode >= 500
+                ? LogLevel.Error
+                : context.Response.StatusCode >= 400
+                    ? LogLevel.Warning
+                    : LogLevel.Information;
 
-        logger.Log(
-            logLevel,
-            "Completed {Method} {Path}{QueryString} => {StatusCode} in {ElapsedMs}ms {ResponseSummary}",
-            request.Method,
-            request.Path,
-            request.QueryString,
-            context.Response.StatusCode,
-            stopwatch.ElapsedMilliseconds,
-            responseSummary);
+            logger.Log(
+                logLevel,
+                "Completed {Method} {Path}{QueryString} => {StatusCode} in {ElapsedMs}ms {ResponseSummary}",
+                request.Method,
+                request.Path,
+                request.QueryString,
+                context.Response.StatusCode,
+                stopwatch.ElapsedMilliseconds,
+                responseSummary);
+        }
     }
 });
 

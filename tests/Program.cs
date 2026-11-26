@@ -46,9 +46,29 @@ try
     };
     Check((await Resolve(transliterated, new FakeMetadata([bilingual]), canonicalLrc)).Results.Count == 1
         && canonicalLrc.Searches == 2, "Metadata alias triggers a retry using the canonical title.");
-    Check(TrackMatcher.CompareRequest(new SearchRequest(null, "ray (超かぐや姫！ Version) - ray (Cosmic Princess Kaguya! Version)",
-        "BUMP OF CHICKEN", null, 10), new TrackIdentity("ray (Cosmic Princess Kaguya! Version)", "BUMP OF CHICKEN", [], 220)).Score > 0,
+    const string rayJapanese = "ray (超かぐや姫！ Version)";
+    const string rayEnglish = "ray (Cosmic Princess Kaguya! Version)";
+    var rayRequest = new SearchRequest(null, $"{rayJapanese} - {rayEnglish}", null, null, 10);
+    var ray = new TrackIdentity("ray (超かぐや姫! Ver.)", "BUMP OF CHICKEN", [], 220);
+    Check(TrackMatcher.CompareRequest(rayRequest, ray with { Title = rayEnglish }).Score > 0,
         "A translated version label matches either side of a bilingual title.");
+    var rayQueries = new List<string?>();
+    var rayProvider = new FakeProvider("kugou", [], "<tt>ray</tt>")
+    {
+        Find = query =>
+        {
+            rayQueries.Add(query.Song);
+            return query.Song switch
+            {
+                rayJapanese => [new("ordinary", ray with { Title = "ray" }), new("version", ray)],
+                rayEnglish => throw new HttpRequestException("test alias lookup failure"),
+                _ => []
+            };
+        }
+    };
+    var rayResult = await Resolve(rayRequest, new FakeMetadata([]), rayProvider);
+    Check(rayQueries.SequenceEqual([rayJapanese, rayEnglish]) && rayProvider.Downloads.SequenceEqual(["version"])
+        && rayResult.Results.Single().Title == ray.Title, "Look up both bilingual titles separately, tolerate Ver., retain a good hit if the other alias fails, and reject regular ray.");
     Check(TrackMatcher.CompareRequest(new SearchRequest(null, "BÉLIEVÉ (feat. Someone)", "Florence", null, 10),
         new TrackIdentity("Believe", "Florence, Someone", [], 200)).Score > 0, "Normalize accents, featured credits and leading artist credits.");
     Check(TrackMatcher.SameRecording(chain, chain with { Title = "The Chain (2011 Remaster)", Duration = 269 })
