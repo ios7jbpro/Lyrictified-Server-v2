@@ -188,11 +188,12 @@ internal sealed class CloudLyricsResolver(
         var hasFirmAnchor = anchors.Any(anchor => !anchor.Match.Fuzzy && (anchor.Match.HasArtist || anchor.Match.HasAlbum)
             && anchor.Track.Duration is > 0);
         var hasRequestedRelease = anchors.Any(anchor => !anchor.Match.Fuzzy && anchor.Match.HasAlbum && anchor.Track.Duration is > 0);
-        return tracks.Where(track => TrackMatcher.MatchesConstraints(request, track.Identity))
+        return tracks
             .Select(track =>
             {
                 var direct = TrackMatcher.CompareRequest(request, track.Identity);
-                var verified = anchors.FirstOrDefault(anchor => TrackMatcher.SameRecording(anchor.Track, track.Identity));
+                var verified = anchors.FirstOrDefault(anchor => TrackMatcher.SameRecording(anchor.Track, track.Identity)
+                    && TrackMatcher.MatchesConstraints(request, track.Identity, anchor.Track));
                 if (verified.Track is not null)
                 {
                     var timing = TrackMatcher.CloseDuration(verified.Track.Duration, track.Identity.Duration) ? 20 : 0;

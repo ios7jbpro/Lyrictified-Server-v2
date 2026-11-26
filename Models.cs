@@ -210,10 +210,13 @@ public sealed record TrackIdentity(
     IReadOnlyList<string> Albums,
     double? Duration,
     IReadOnlyList<string>? TitleAliases = null,
-    string? Disambiguation = null)
+    string? Disambiguation = null,
+    IReadOnlyList<ArtistCredit>? ArtistCredits = null)
 {
     public string Album => Albums.FirstOrDefault() ?? "";
 }
+
+public sealed record ArtistCredit(string Name, IReadOnlyList<string> Aliases);
 
 public sealed record ProviderTrack(string Id, TrackIdentity Identity, string? Lyrics = null);
 

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Lyrictified.Server;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -27,16 +28,16 @@ try
         "All provider searches start before metadata, which waits for the slowest provider.");
     slow.SetResult();
     var result = (await pending).Results.Single();
-    Check(result.Id.StartsWith("qq-") && result.Format == "ttml" && qq.Downloads.SequenceEqual(["right"]),
+    Check(IsCloudId(result) && From(result, "qq") && result.Format == "ttml" && qq.Downloads.SequenceEqual(["right"]),
         "A slow QQ match wins, but a live version is not downloaded.");
     Check(firstArchive.FindDownload(result.Id)?.Content.SequenceEqual("<tt>QQ</tt>"u8.ToArray()) == true, "Raw id serves the exact selected TTML.");
 
     qq.BeforeSearch = null;
     qq.Lyrics = null;
-    Check((await Resolve(request, metadata, qq, kugou, lrclib)).Results.Single().Id.StartsWith("kugou-"), "No QQ TTML falls back to KuGou.");
+    Check(From((await Resolve(request, metadata, qq, kugou, lrclib)).Results.Single(), "kugou"), "No QQ TTML falls back to KuGou.");
     kugou.Lyrics = null;
     Check((await Resolve(request, metadata, qq, kugou, lrclib)).Results.Single().Format == "lrc", "No cloud TTML falls back to LRCLIB LRC.");
-    Check(!(await Resolve(request, metadata, qq, kugou)).Results.Single().Id.Contains('-'), "Matching local album is last resort.");
+    Check((await Resolve(request, metadata, qq, kugou)).Results.Single().Id.Length == 16, "Matching local album is last resort.");
 
     var bilingual = new TrackIdentity("夜に駆ける (Yoru ni Kakeru)", "YOASOBI", ["THE BOOK"], 263);
     var transliterated = new SearchRequest(null, "Yoru ni Kakeru", "YOASOBI", null, 10);
@@ -49,7 +50,7 @@ try
     const string rayJapanese = "ray (超かぐや姫！ Version)";
     const string rayEnglish = "ray (Cosmic Princess Kaguya! Version)";
     var rayRequest = new SearchRequest(null, $"{rayJapanese} - {rayEnglish}", null, null, 10);
-    var ray = new TrackIdentity("ray (超かぐや姫! Ver.)", "BUMP OF CHICKEN", [], 220);
+    var ray = new TrackIdentity("ray (超かぐや姫! Ver.)", "夏吉ゆうこ、早見沙織", [], 301);
     Check(TrackMatcher.CompareRequest(rayRequest, ray with { Title = rayEnglish }).Score > 0,
         "A translated version label matches either side of a bilingual title.");
     var rayQueries = new List<string?>();
@@ -60,7 +61,7 @@ try
             rayQueries.Add(query.Song);
             return query.Song switch
             {
-                rayJapanese => [new("ordinary", ray with { Title = "ray" }), new("version", ray)],
+                rayJapanese => [new("ordinary", ray with { Title = "ray", Artist = "BUMP OF CHICKEN" }), new("version", ray)],
                 rayEnglish => throw new HttpRequestException("test alias lookup failure"),
                 _ => []
             };
@@ -69,6 +70,11 @@ try
     var rayResult = await Resolve(rayRequest, new FakeMetadata([]), rayProvider);
     Check(rayQueries.SequenceEqual([rayJapanese, rayEnglish]) && rayProvider.Downloads.SequenceEqual(["version"])
         && rayResult.Results.Single().Title == ray.Title, "Look up both bilingual titles separately, tolerate Ver., retain a good hit if the other alias fails, and reject regular ray.");
+    const string romanizedRayArtists = "Yuko Natsuyoshi, Saori Hayami";
+    Check(rayResult.Results.Single().Artist == $"{ray.Artist} ({romanizedRayArtists})"
+        && TrackMatcher.CompareRequest(rayRequest with { Artist = romanizedRayArtists }, ray).Score > 0
+        && TrackMatcher.CompareRequest(rayRequest with { Artist = "Yuko Natsuyoshi, Someone Else" }, ray).Score == 0,
+        "Keep the original Japanese credit, attach verified romanized names, and still reject a wrong collaborator.");
     Check(TrackMatcher.CompareRequest(new SearchRequest(null, "BÉLIEVÉ (feat. Someone)", "Florence", null, 10),
         new TrackIdentity("Believe", "Florence, Someone", [], 200)).Score > 0, "Normalize accents, featured credits and leading artist credits.");
     Check(TrackMatcher.SameRecording(chain, chain with { Title = "The Chain (2011 Remaster)", Duration = 269 })
@@ -87,19 +93,19 @@ try
     Check((await Resolve(typo, new FakeMetadata([]), canonicalQq)).Results.Count == 0, "Uncorroborated typo is not a match.");
     Check((await Resolve(typo, new FakeMetadata([]), canonicalQq, lrclib)).Results.Count == 1, "Independent providers can corroborate a typo.");
     var alternateDuration = new FakeProvider("qq", [new("alternate", chain with { Duration = 353 })], "<tt>wrong</tt>");
-    Check((await Resolve(request, new FakeMetadata([chain]), alternateDuration, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+    Check(From((await Resolve(request, new FakeMetadata([chain]), alternateDuration, lrclib)).Results.Single(), "lrclib"),
         "MusicBrainz duration vetoes an uncorroborated alternate recording.");
     var secondAlternate = new FakeProvider("kugou", [new("alt", chain with { Duration = 353 })], "<tt>also wrong</tt>");
-    Check((await Resolve(request, metadata, alternateDuration, secondAlternate, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+    Check(From((await Resolve(request, metadata, alternateDuration, secondAlternate, lrclib)).Results.Single(), "lrclib"),
         "Alternate durations cannot override a verified duration on the requested release.");
-    Check((await Resolve(request with { Duration = 271 }, metadata, alternateDuration, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+    Check(From((await Resolve(request with { Duration = 271 }, metadata, alternateDuration, lrclib)).Results.Single(), "lrclib"),
         "An explicit duration rejects a conflicting result.");
 
     var missing = request with { Song = "Not a real track" };
     Check(await Resolve(missing, new FakeMetadata([]), qq, lrclib) is { Results.Count: 0, Incomplete: false }, "A confirmed miss is not an outage.");
     qq.BeforeSearch = _ => throw new HttpRequestException("test upstream error");
     Check(await Resolve(missing, new FakeMetadata([]), qq, lrclib) is { Results.Count: 0, Incomplete: true }, "An upstream failure is not a confirmed miss.");
-    Check((await Resolve(request, new FakeMetadata([], Fail: true), qq, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
+    Check(From((await Resolve(request, new FakeMetadata([], Fail: true), qq, lrclib)).Results.Single(), "lrclib"),
         "A strong direct match works when MusicBrainz and QQ are unavailable.");
 
     var savedSettings = new LyrictifiedSettings { SavedLyricsDirectory = Path.Combine(folder.FullName, "durable") };
@@ -140,11 +146,54 @@ try
     Check((await restarted.ResolveAsync(request with { Artist = "Another artist" }, default)).Results.Count == 0
         && offlineProvider.Searches == 1, "A different artist cannot reuse the saved query.");
 
+    // A pre-upgrade archive stores provider-prefixed IDs and no artist alias fields.
+    const string legacyRayId = "kugou-36dfeadb8c23d5c926d3c45b";
+    const string publicRayId = "0236dfeadb8c23d5c926d3c45b";
+    var legacyKey = SavedCloudLyrics.SearchKey(rayRequest);
+    var archiveDirectory = savedSettings.SavedLyricsDirectory;
+    var legacyResult = new SearchResult(legacyRayId, ray.Title, ray.Artist, ray.Album, "ttml", "kugou/ray.ttml",
+        0, [], false, false, "", 0, 94);
+    var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+    File.WriteAllText(Path.Combine(archiveDirectory, "searches", legacyKey + ".json"), JsonSerializer.Serialize(new
+    {
+        result = legacyResult,
+        track = new { ray.Title, ray.Artist, ray.Albums, ray.Duration },
+        musicBrainzRecording = (object?)null
+    }, json));
+    File.WriteAllText(Path.Combine(archiveDirectory, "lyrics", legacyRayId + ".json"),
+        JsonSerializer.Serialize(new CloudLyricsDownload("<tt>legacy ray</tt>"u8.ToArray(), "ttml", "ray.ttml"), json));
+    var replay = (await restarted.ResolveAsync(rayRequest, default)).Results.Single();
+    Check(replay.Id == publicRayId && IsCloudId(replay) && replay.Artist == $"{ray.Artist} ({romanizedRayArtists})"
+        && offlineProvider.Searches == 1 && offlineMetadata.Searches == 1,
+        "An existing save returns a Featherplay-compatible ID and aliases without querying upstream.");
+    Check(reopened.FindDownload(publicRayId.ToUpperInvariant()) is { } hexDownload
+        && reopened.FindDownload(legacyRayId) is { } legacyDownload
+        && hexDownload.Content.AsSpan().SequenceEqual("<tt>legacy ray</tt>"u8)
+        && hexDownload.Content.SequenceEqual(legacyDownload.Content)
+        && reopened.FindDownload("ff" + publicRayId[2..]) is null
+        && reopened.FindDownload(publicRayId[..^1] + "/") is null,
+        "Both ID spellings serve the same saved bytes, and invalid IDs are rejected.");
+
     using var brainz = new MusicBrainzMetadata(new HttpClient(new JsonHandler("""
         {"recordings":[{"title":"The Chain","length":271000,"artist-credit":[{"name":"Fleetwood Mac"}],"releases":[{"title":"Rumours"}],"aliases":[{"name":"Alias"}]}]}
         """)));
     var recording = (await brainz.SearchAsync(request, default)).Single();
     Check(recording.Duration == 271 && recording.TitleAliases!.Contains("Alias") && recording.Album == "Rumours", "Parse MusicBrainz metadata.");
+
+    using var artistMetadata = new MusicBrainzMetadata(new HttpClient(new JsonHandler("""
+        {"recordings":[{"title":"One Last Kiss","length":251000,"artist-credit":[{"name":"宇多田ヒカル","artist":
+          {"name":"宇多田ヒカル","sort-name":"Utada, Hikaru","aliases":[{"type":"Artist name","name":"Hikaru Utada"},
+          {"type":"Search hint","name":"Not a credited name"}]}},{"name":"Guest"}]}]}
+        """)));
+    var utadaRequest = new SearchRequest(null, "One Last Kiss", "Hikaru Utada", null, 10);
+    var utadaProvider = new FakeProvider("lrclib", [new("utada", new("One Last Kiss", "宇多田ヒカル", [], 251))], "[00:01.00]test");
+    var utadaArchive = NewArchive();
+    var utada = await Resolver(artistMetadata, utadaArchive, utadaProvider).ResolveAsync(utadaRequest, default);
+    var utadaHit = utada.Results.Single();
+    Check(utadaHit.Artist == "宇多田ヒカル (Hikaru Utada)" && IsCloudId(utadaHit)
+        && utadaArchive.FindMatch(SavedCloudLyrics.SearchKey(utadaRequest), utadaRequest) is { } storedUtada
+        && storedUtada.Id == utadaHit.Id && storedUtada.Artist == utadaHit.Artist,
+        "A matched MusicBrainz artist supplies a romanized credit, not a search hint or uncredited guest, and is reusable from disk.");
 
     using var lrcClient = new HttpClient(new JsonHandler("""
         [{"id":12,"trackName":"The Chain","artistName":"Fleetwood Mac","albumName":"Rumours","duration":271,"syncedLyrics":"[00:01.00]test"},
@@ -159,7 +208,7 @@ try
     SavedCloudLyrics NewArchive() => new(new LyrictifiedSettings { SavedLyricsDirectory = Path.Combine(folder.FullName, Guid.NewGuid().ToString("N")) },
         NullLogger<SavedCloudLyrics>.Instance);
 
-    CloudLyricsResolver Resolver(FakeMetadata source, SavedCloudLyrics archive, params ILyricsProvider[] providers) =>
+    CloudLyricsResolver Resolver(IMusicMetadata source, SavedCloudLyrics archive, params ILyricsProvider[] providers) =>
         new(providers, source, index, archive, NullLogger<CloudLyricsResolver>.Instance);
 
     Task<LyricsResolution> Resolve(SearchRequest search, FakeMetadata source, params ILyricsProvider[] providers) =>
@@ -169,6 +218,10 @@ finally
 {
     folder.Delete(recursive: true);
 }
+
+static bool IsCloudId(SearchResult result) => result.Id.Length == 26 && result.Id.All(char.IsAsciiHexDigit);
+
+static bool From(SearchResult result, string source) => result.RelativePath.StartsWith(source + "/", StringComparison.Ordinal);
 
 static void Check(bool condition, string message)
 {

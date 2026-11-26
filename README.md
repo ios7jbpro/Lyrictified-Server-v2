@@ -192,6 +192,8 @@ Fetching lyrics is a two-step process:
 
 Cloud results are saved in `SavedLyricsDirectory` (default `data/resolved-lyrics`). A repeat of the same search (ignoring case, repeated spaces, and `limit`) is checked against the saved track and any matched MusicBrainz recording without contacting upstream providers. A first search can finish after its client disconnects. Requests for the same search share any work that's still running. Misses are not saved.
 
+Cloud search results use hex-only IDs compatible with clients such as Featherplay. Existing saves are served under the new IDs without re-searching, and old provider-prefixed download URLs still work. When a verified alternate-script artist name is known, the search response includes it alongside the original credit so clients that filter results by artist can match either spelling.
+
 Saved IDs and downloads survive restarts and have no automatic expiration. Keep this directory on persistent storage. If you run multiple instances, use the same storage for search and raw downloads, or route both requests to the same instance. Deleting a search record under `searches/` forces a fresh lookup the next time that query is requested.
 
 ### 1. Search

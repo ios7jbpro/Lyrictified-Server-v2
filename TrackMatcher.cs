@@ -26,9 +26,6 @@ internal static partial class TrackMatcher
     [GeneratedRegex(@"(?<title>.+?)\s+(?<suffix>live(?: (?:at|in|from|on) .+)?|acoustic|instrumental|karaoke|demo|remix|radio edit|sped up|slowed|remaster(?:ed)?(?: \d{4})?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BareVersionSuffix();
 
-    [GeneratedRegex(@"\s*[,，;、]\s*|\s+(?:with|x|feat\.?|ft\.?)\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ArtistSeparator();
-
     public static Match CompareRequest(SearchRequest request, TrackIdentity track)
     {
         var title = request.Song;
@@ -41,7 +38,7 @@ internal static partial class TrackMatcher
 
         var hasArtist = !string.IsNullOrWhiteSpace(artist);
         var hasAlbum = !string.IsNullOrWhiteSpace(request.Album) && track.Albums.Any(album => SameText(album, request.Album));
-        if (!MatchesConstraints(request, track, title) || (hasArtist && !SameArtist(artist!, track.Artist)))
+        if (!MatchesConstraints(request, track, title, null) || (hasArtist && !ArtistNames.Matches(artist!, track)))
         {
             return default;
         }
@@ -63,20 +60,20 @@ internal static partial class TrackMatcher
             + (CloseDuration(request.Duration, track.Duration) ? 10 : 0), titleScore < 90, hasArtist, hasAlbum);
     }
 
-    public static bool MatchesConstraints(SearchRequest request, TrackIdentity track)
+    public static bool MatchesConstraints(SearchRequest request, TrackIdentity track, TrackIdentity? evidence = null)
     {
         var title = request.Song ?? ExtractQueryTitle(request.Query ?? "", track.Artist, out _);
-        return MatchesConstraints(request, track, title);
+        return MatchesConstraints(request, track, title, evidence);
     }
 
-    private static bool MatchesConstraints(SearchRequest request, TrackIdentity track, string title) =>
-        (string.IsNullOrWhiteSpace(request.Artist) || SameArtist(request.Artist, track.Artist))
+    private static bool MatchesConstraints(SearchRequest request, TrackIdentity track, string title, TrackIdentity? evidence) =>
+        (string.IsNullOrWhiteSpace(request.Artist) || ArtistNames.Matches(request.Artist, track, evidence))
         && !ConflictingDuration(request.Duration, track.Duration)
         && VersionsOf(title).Any(version => VersionsOf(track).Any(other => SameVersion(version, other)));
 
     public static bool SameRecording(TrackIdentity left, TrackIdentity right) =>
-        SameArtist(left.Artist, right.Artist)
-        && !ConflictingDuration(left.Duration, right.Duration)
+        !ConflictingDuration(left.Duration, right.Duration)
+        && ArtistNames.Same(left, right)
         && VersionsOf(left).Any(version => VersionsOf(right).Any(other => SameVersion(version, other)))
         && TitleScore(Titles(left), Titles(right), CloseDuration(left.Duration, right.Duration)) > 0;
 
@@ -229,24 +226,11 @@ internal static partial class TrackMatcher
             && (lhs.Detail.Length == 0 || rhs.Detail.Length == 0)));
     }
 
-    private static bool SameArtist(string first, string second)
-    {
-        if (SameText(first, second))
-        {
-            return true;
-        }
-
-        var lhs = ArtistSeparator().Split(first).Select(Key).Where(key => key.Length > 0).ToArray();
-        var rhs = ArtistSeparator().Split(second).Select(Key).Where(key => key.Length > 0).ToArray();
-        return lhs.Length > 0 && rhs.Length > 0 && (lhs.Length == 1 || rhs.Length == 1 ? lhs[0] == rhs[0]
-            : lhs.ToHashSet().SetEquals(rhs));
-    }
-
     private static string ExtractQueryTitle(string query, string artist, out string? inferredArtist)
     {
         inferredArtist = null;
         var words = Words(query);
-        foreach (var credit in new[] { artist, ArtistSeparator().Split(artist, 2)[0] })
+        foreach (var credit in new[] { artist, ArtistNames.LeadCredit(artist) })
         {
             var artistWords = Words(credit);
             if (artistWords.Length == 0)
