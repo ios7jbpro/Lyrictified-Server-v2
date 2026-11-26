@@ -9,6 +9,7 @@ public sealed record LyrictifiedSettings
     public string LyricsDirectory { get; init; } = "lyrics";
     public string CatalogPath { get; init; } = "data/catalog.json";
     public string PendingSubmissionsPath { get; init; } = "data/pending-submissions.json";
+    public string SavedLyricsDirectory { get; init; } = "data/resolved-lyrics";
     public string LrclibCachePath { get; init; } = "data/lrclib-cache.json";
     public string LrclibCacheDirectory { get; init; } = "lrclib-cache";
     public int LrclibCacheAutoCleanMaxAgeDays { get; init; } = 3;

@@ -44,6 +44,7 @@ Verify changes with `dotnet build`, `dotnet run --project tests/Lyrictified.Serv
 | `LyricsDirectory` | `lyrics` | Recursively scanned for `.lrc`/`.elrc`/`.ttml` |
 | `CatalogPath` | `data/catalog.json` | Admin metadata; atomic save + `.bak` copy |
 | `PendingSubmissionsPath` | `data/pending-submissions.json` | Submissions + 2h rate-limit records |
+| `SavedLyricsDirectory` | `data/resolved-lyrics` | Durable matched cloud queries, recording evidence, and raw lyrics |
 | `LrclibCachePath` | `data/lrclib-cache.json` | LRCLIB cache metadata |
 | `LrclibCacheDirectory` | `lrclib-cache` | LRCLIB cached lyric files |
 | `LrclibCacheAutoCleanMaxAgeDays` | `3` | Auto-clean age |
@@ -68,7 +69,8 @@ All source `.cs` files live at the repository root (no `src/` folder).
 | `LyricsIndex.cs` | Folder scan, catalog load/save, file-name metadata inference, search + weighted scoring, admin update |
 | `PendingSubmissionStore.cs` | Submit/approve/reject flow, path sanitization, 2h rate limiting |
 | `LrclibCacheStore.cs` | LRCLIB cached track CRUD, approve (copies into lyrics dir), reject, expiry cleanup |
-| `CloudLyricsResolver.cs` | Public cloud-first orchestration, provider ranking, and bounded in-memory raw downloads |
+| `CloudLyricsResolver.cs` | Public cloud-first orchestration, provider ranking, and shared in-flight lookups independent of individual clients |
+| `SavedCloudLyrics.cs` | Durable recording matches and raw lyrics, saved separately from the local fallback index and the legacy review cache |
 | `MusicBrainzMetadata.cs` / `TrackMatcher.cs` | Rate-limited recording metadata, title aliases and typo matching, version and duration checks |
 | `ILyricsProvider.cs` / `LrclibProvider.cs` / `QqMusicProvider.cs` / `KuGouProvider.cs` | Cloud search and lyric download adapters; new cloud results do not use the legacy admin cache |
 | `QrcCrypto.cs` / `WordLyrics.cs` | QQ QRC (custom 3DES + zlib, ported from Lyricify, Apache-2.0) and KuGou KRC (XOR + zlib) decryption; QRC/KRC parsing and TTML generation |

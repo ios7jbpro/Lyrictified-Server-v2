@@ -23,6 +23,7 @@ settings = settings with
     LyricsDirectory = Path.GetFullPath(settings.LyricsDirectory, builder.Environment.ContentRootPath),
     CatalogPath = Path.GetFullPath(settings.CatalogPath, builder.Environment.ContentRootPath),
     PendingSubmissionsPath = Path.GetFullPath(settings.PendingSubmissionsPath, builder.Environment.ContentRootPath),
+    SavedLyricsDirectory = Path.GetFullPath(settings.SavedLyricsDirectory, builder.Environment.ContentRootPath),
     LrclibCachePath = Path.GetFullPath(settings.LrclibCachePath, builder.Environment.ContentRootPath),
     LrclibCacheDirectory = Path.GetFullPath(settings.LrclibCacheDirectory, builder.Environment.ContentRootPath)
 };
@@ -55,7 +56,7 @@ builder.Services.AddSingleton<ILyricsProvider>(_ => new LrclibProvider(LyricsPro
 builder.Services.AddSingleton<ILyricsProvider>(_ => new QqMusicProvider(LyricsProviderHelper.CreateClient(LyricsProviderHelper.BrowserUserAgent), settings));
 builder.Services.AddSingleton<ILyricsProvider>(_ => new KuGouProvider(LyricsProviderHelper.CreateClient(LyricsProviderHelper.BrowserUserAgent), settings));
 builder.Services.AddSingleton<IMusicMetadata>(_ => new MusicBrainzMetadata(LyricsProviderHelper.CreateClient(settings.MusicBrainzUserAgent)));
-builder.Services.AddSingleton<CloudLyricsDownloads>();
+builder.Services.AddSingleton<SavedCloudLyrics>();
 builder.Services.AddSingleton<CloudLyricsResolver>();
 #if WINDOWS
 if (settings.EnableTrayIcon)
@@ -244,9 +245,9 @@ app.MapGet("/search", async (
         : Results.NotFound(new { error = "No matching lyrics found.", results });
 });
 
-app.MapGet("/lyrics/{id}/raw", (LyricsIndex index, CloudLyricsDownloads downloads, string id) =>
+app.MapGet("/lyrics/{id}/raw", (LyricsIndex index, SavedCloudLyrics savedLyrics, string id) =>
 {
-    if (downloads.Find(id) is { } cloud)
+    if (savedLyrics.FindDownload(id) is { } cloud)
     {
         return Results.File(cloud.Content, LyricContentType(cloud.Format), cloud.FileName);
     }

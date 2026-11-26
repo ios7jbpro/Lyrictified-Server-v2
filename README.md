@@ -4,6 +4,7 @@ A cloud-first lyrics server for `.ttml`, `.lrc`, and `.elrc` files. It runs on .
 
 - Searches QQ Music, KuGou, and LRCLIB concurrently before checking candidates against MusicBrainz.
 - Returns the first usable match in order: **QQ Music TTML → KuGou TTML → LRCLIB synced LRC → local files**.
+- Saves matched cloud lyrics and recording metadata to disk, even if the first client disconnects.
 - Uses the local library only as a search fallback; cloud results do not go through admin approval.
 - Keeps the public search and submission pages, the password-protected admin pages, and request logging.
 
@@ -21,7 +22,7 @@ http://127.0.0.1:32145
 
 Open that URL in a browser to search and download lyrics. Use the "Log in as admin" button, or open `/admin`, to manage indexed metadata.
 
-On Linux the build is headless. To build a headless, portable binary on Windows too, run `dotnet publish -c Release -p:EnableWindowsTray=false`. The normal Windows build includes the tray icon; `Lyrictified__EnableTrayIcon=false` disables it at runtime. For hosted use, the process needs writable paths for the local catalog and submissions; use persistent storage if you want to keep them across deployments.
+On Linux the build is headless. To build a headless, portable binary on Windows too, run `dotnet publish -c Release -p:EnableWindowsTray=false`. The normal Windows build includes the tray icon; `Lyrictified__EnableTrayIcon=false` disables it at runtime. For hosted use, the process needs writable paths for saved lyrics, the local catalog, and submissions. Use persistent storage to keep them across deployments.
 
 Run the resolver regression checks with `dotnet run --project tests/Lyrictified.Server.Tests.csproj`.
 
@@ -189,7 +190,9 @@ Fetching lyrics is a two-step process:
 1. Search for a matching lyric file.
 2. Use the returned `id` to fetch the raw `.ttml`, `.lrc`, or `.elrc` file.
 
-Fetch a cloud result promptly: its ID points to the exact selected lyric in a bounded, in-memory cache that expires entries after 30 minutes. If the ID expires or the server restarts, search again. If you deploy multiple instances, route the search and download to the same instance.
+Cloud results are saved in `SavedLyricsDirectory` (default `data/resolved-lyrics`). A repeat of the same search (ignoring case, repeated spaces, and `limit`) is checked against the saved track and any matched MusicBrainz recording without contacting upstream providers. A first search can finish after its client disconnects. Requests for the same search share any work that's still running. Misses are not saved.
+
+Saved IDs and downloads survive restarts and have no automatic expiration. Keep this directory on persistent storage. If you run multiple instances, use the same storage for search and raw downloads, or route both requests to the same instance. Deleting a search record under `searches/` forces a fresh lookup the next time that query is requested.
 
 ### 1. Search
 

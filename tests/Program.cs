@@ -10,7 +10,6 @@ try
     var albumFolder = Directory.CreateDirectory(Path.Combine(folder.FullName, "Fleetwood Mac", "Rumours"));
     File.WriteAllText(Path.Combine(albumFolder.FullName, "The Chain.lrc"), "[00:00.00]local test lyrics");
     index.Refresh();
-    using var downloads = new CloudLyricsDownloads();
 
     var chain = new TrackIdentity("The Chain", "Fleetwood Mac", ["Rumours"], 271);
     var request = new SearchRequest(null, "The Chain", "Fleetwood Mac", "Rumours", 10);
@@ -21,7 +20,8 @@ try
     var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     qq.BeforeSearch = async _ => { began.SetResult(); await slow.Task; };
     var metadata = new FakeMetadata([chain]);
-    var pending = Resolve(request, metadata, lrclib, kugou, qq);
+    var firstArchive = NewArchive();
+    var pending = Resolver(metadata, firstArchive, lrclib, kugou, qq).ResolveAsync(request, default);
     await began.Task.WaitAsync(TimeSpan.FromSeconds(5));
     Check(lrclib.Searches == 1 && kugou.Searches == 1 && metadata.Searches == 0 && !pending.IsCompleted,
         "All provider searches start before metadata, which waits for the slowest provider.");
@@ -29,7 +29,7 @@ try
     var result = (await pending).Results.Single();
     Check(result.Id.StartsWith("qq-") && result.Format == "ttml" && qq.Downloads.SequenceEqual(["right"]),
         "A slow QQ match wins, but a live version is not downloaded.");
-    Check(downloads.Find(result.Id)?.Content.SequenceEqual("<tt>QQ</tt>"u8.ToArray()) == true, "Raw id serves the exact selected TTML.");
+    Check(firstArchive.FindDownload(result.Id)?.Content.SequenceEqual("<tt>QQ</tt>"u8.ToArray()) == true, "Raw id serves the exact selected TTML.");
 
     qq.BeforeSearch = null;
     qq.Lyrics = null;
@@ -102,6 +102,44 @@ try
     Check((await Resolve(request, new FakeMetadata([], Fail: true), qq, lrclib)).Results.Single().Id.StartsWith("lrclib-"),
         "A strong direct match works when MusicBrainz and QQ are unavailable.");
 
+    var savedSettings = new LyrictifiedSettings { SavedLyricsDirectory = Path.Combine(folder.FullName, "durable") };
+    var saved = new SavedCloudLyrics(savedSettings, NullLogger<SavedCloudLyrics>.Instance);
+    var detachedProvider = new FakeProvider("kugou", [new("durable", chain)], "<tt>saved</tt>");
+    var allowSearchToFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var searchStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+    detachedProvider.BeforeSearch = token => { searchStarted.SetResult(token); return allowSearchToFinish.Task; };
+    var detachedMetadata = new FakeMetadata([chain]);
+    var durableResolver = Resolver(detachedMetadata, saved, detachedProvider);
+    using var disconnected = new CancellationTokenSource();
+    var firstClient = durableResolver.ResolveAsync(request, disconnected.Token);
+    var providerToken = await searchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    disconnected.Cancel();
+    try
+    {
+        await firstClient;
+        throw new Exception("The disconnected client must stop waiting.");
+    }
+    catch (OperationCanceledException) when (disconnected.IsCancellationRequested) { }
+    Check(!providerToken.IsCancellationRequested, "The provider keeps working after the only client disconnects.");
+    var secondClient = durableResolver.ResolveAsync(request with { Limit = 5 }, default);
+    allowSearchToFinish.SetResult();
+    var durableHit = (await secondClient).Results.Single();
+    Check(detachedProvider.Searches == 1 && detachedMetadata.Searches == 1 && detachedProvider.Downloads.Count == 1,
+        "A second client joins the in-flight search rather than fetching again.");
+
+    var reopened = new SavedCloudLyrics(savedSettings, NullLogger<SavedCloudLyrics>.Instance);
+    var offlineProvider = new FakeProvider("kugou", [], null) { BeforeSearch = _ => throw new HttpRequestException("test offline") };
+    var offlineMetadata = new FakeMetadata([], Fail: true);
+    var restarted = Resolver(offlineMetadata, reopened, offlineProvider);
+    var repeated = (await restarted.ResolveAsync(request with { Song = "THE  CHAIN", Limit = 1 }, default)).Results.Single();
+    Check(repeated.Id == durableHit.Id && offlineProvider.Searches == 0 && offlineMetadata.Searches == 0
+        && reopened.FindDownload(repeated.Id)?.Content.SequenceEqual("<tt>saved</tt>"u8.ToArray()) == true,
+        "A new resolver serves the saved match and exact raw bytes from disk without upstream calls.");
+    Check(reopened.FindMatch(SavedCloudLyrics.SearchKey(request), request with { Song = "The Chain (Live)" }) is null,
+        "Saved metadata cannot satisfy a different version, even if a search key points to that record.");
+    Check((await restarted.ResolveAsync(request with { Artist = "Another artist" }, default)).Results.Count == 0
+        && offlineProvider.Searches == 1, "A different artist cannot reuse the saved query.");
+
     using var brainz = new MusicBrainzMetadata(new HttpClient(new JsonHandler("""
         {"recordings":[{"title":"The Chain","length":271000,"artist-credit":[{"name":"Fleetwood Mac"}],"releases":[{"title":"Rumours"}],"aliases":[{"name":"Alias"}]}]}
         """)));
@@ -118,8 +156,14 @@ try
 
     Console.WriteLine("Cloud lyrics regression checks passed.");
 
+    SavedCloudLyrics NewArchive() => new(new LyrictifiedSettings { SavedLyricsDirectory = Path.Combine(folder.FullName, Guid.NewGuid().ToString("N")) },
+        NullLogger<SavedCloudLyrics>.Instance);
+
+    CloudLyricsResolver Resolver(FakeMetadata source, SavedCloudLyrics archive, params ILyricsProvider[] providers) =>
+        new(providers, source, index, archive, NullLogger<CloudLyricsResolver>.Instance);
+
     Task<LyricsResolution> Resolve(SearchRequest search, FakeMetadata source, params ILyricsProvider[] providers) =>
-        new CloudLyricsResolver(providers, source, index, downloads, NullLogger<CloudLyricsResolver>.Instance).ResolveAsync(search, default);
+        Resolver(source, NewArchive(), providers).ResolveAsync(search, default);
 }
 finally
 {
