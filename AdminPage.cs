@@ -18,6 +18,8 @@ public static class AdminPage
     button, input { font: inherit; }
     button { border: 1px solid #1e5eff; background: #1e5eff; color: #fff; border-radius: 6px; padding: 8px 12px; cursor: pointer; }
     button.secondary { background: #fff; color: #1e5eff; }
+    button.danger { background: #fff; border-color: #b42318; color: #b42318; }
+    button:disabled { opacity: .6; cursor: wait; }
     input { border: 1px solid #c4cad6; border-radius: 6px; padding: 8px 10px; }
     .button { display: inline-flex; align-items: center; justify-content: center; border: 1px solid #1e5eff; background: #fff; color: #1e5eff; border-radius: 6px; padding: 8px 12px; cursor: pointer; text-decoration: none; }
     .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -26,6 +28,8 @@ public static class AdminPage
     .login form { display: grid; gap: 10px; }
     .list { display: grid; gap: 16px; }
     .item { background: #fff; border: 1px solid #d9dde5; border-radius: 8px; padding: 14px; display: grid; gap: 10px; }
+    .item-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .song-count { font-weight: 400; color: #667085; font-size: 13px; }
     .row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) minmax(140px, 1fr) 80px minmax(260px, 1fr) auto; gap: 10px; align-items: center; }
     .rules { display: grid; grid-template-columns: repeat(3, auto) minmax(260px, 1fr); gap: 12px; align-items: center; }
     .check { display: inline-flex; align-items: center; gap: 6px; color: #344054; font-size: 13px; }
@@ -70,7 +74,7 @@ public static class AdminPage
         <button id="refresh">Refresh index</button>
         <button id="expand-all">Expand all</button>
         <button id="collapse-all">Collapse all</button>
-        <span id="status" class="status"></span>
+        <span id="status" class="status" role="status"></span>
       </div>
       <div id="list" class="list"></div>
     </section>
@@ -89,8 +93,11 @@ public static class AdminPage
         ...options
       });
       if (response.status === 401) throw new Error("unauthorized");
-      if (!response.ok) throw new Error(await response.text());
-      return response.json();
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null);
+        throw new Error(problem?.error || `Request failed (${response.status}).`);
+      }
+      return response.status === 204 ? null : response.json();
     }
 
     async function load() {
@@ -143,7 +150,7 @@ public static class AdminPage
         const artistToggle = document.createElement("button");
         artistToggle.className = "artist-toggle";
         artistToggle.type = "button";
-        artistToggle.innerHTML = `<span>${escapeHtml(artist)}</span><span style="font-weight:400;color:#667085;font-size:13px">${artistSongCount} song${artistSongCount === 1 ? "" : "s"}</span>`;
+        artistToggle.innerHTML = `<span>${escapeHtml(artist)}</span><span class="song-count">${formatCount(artistSongCount)}</span>`;
         artistGroup.appendChild(artistToggle);
 
         const albumsContainer = document.createElement("div");
@@ -158,7 +165,7 @@ public static class AdminPage
           const albumToggle = document.createElement("button");
           albumToggle.className = "album-toggle";
           albumToggle.type = "button";
-          albumToggle.innerHTML = `<span>${escapeHtml(album)}</span><span style="font-weight:400;color:#667085;font-size:13px">${songs.length} song${songs.length === 1 ? "" : "s"}</span>`;
+          albumToggle.innerHTML = `<span>${escapeHtml(album)}</span><span class="song-count">${formatCount(songs.length)}</span>`;
           albumGroup.appendChild(albumToggle);
 
           const songsContainer = document.createElement("div");
@@ -171,7 +178,10 @@ public static class AdminPage
             const item = document.createElement("article");
             item.className = "item";
             item.innerHTML = `
-              <div class="meta">${ttmlBadge}${file.format.toUpperCase()} &middot; ${file.relativePath} &middot; ${file.id}${isTtml ? " &middot; Word-by-word lyrics" : ""}</div>
+              <div class="item-header">
+                <div class="meta">${ttmlBadge}${file.format.toUpperCase()} &middot; ${escapeHtml(file.relativePath)} &middot; ${file.id}${isTtml ? " &middot; Word-by-word lyrics" : ""}</div>
+                <button type="button" class="danger" data-delete="${file.id}" aria-label="Delete ${escapeHtml(file.relativePath)}">Delete</button>
+              </div>
               <div class="row">
                 <input aria-label="Title" data-field="title" value="${escapeHtml(file.title)}">
                 <input aria-label="Artist" data-field="artist" value="${escapeHtml(file.artist)}">
@@ -216,6 +226,10 @@ public static class AdminPage
       }[char]));
     }
 
+    function formatCount(count) {
+      return `${count} song${count === 1 ? "" : "s"}`;
+    }
+
     function formatTags(tags) {
       return (tags || [])
         .map(tag => typeof tag === "string" ? tag : `${tag.name} | ${tag.score || 0}`)
@@ -237,6 +251,10 @@ public static class AdminPage
     }
 
     list.addEventListener("click", async event => {
+      if (event.target.dataset.delete) {
+        await deleteFile(event.target);
+        return;
+      }
       const id = event.target.dataset.save;
       if (!id) return;
       const item = event.target.closest(".item");
@@ -265,6 +283,35 @@ public static class AdminPage
         status.textContent = error.message;
       }
     });
+
+    async function deleteFile(button) {
+      const file = lyrics.find(entry => entry.id === button.dataset.delete);
+      if (!file || !confirm(`Permanently delete this lyrics file and its saved metadata?\n\n${file.relativePath}`)) return;
+
+      button.disabled = true;
+      try {
+        await api(`/admin/api/lyrics/${encodeURIComponent(file.id)}`, { method: "DELETE" });
+        lyrics = lyrics.filter(entry => entry.id !== file.id);
+        // Update only the deleted row so other open songs keep their unsaved edits.
+        const item = list.querySelector(`[data-delete="${file.id}"]`)?.closest(".item");
+        if (item) {
+          const groups = [item.closest(".album-group"), item.closest(".artist-group")];
+          item.remove();
+          for (const group of groups) {
+            const count = group.querySelectorAll(".item").length;
+            if (count) group.querySelector(".song-count").textContent = formatCount(count);
+            else group.remove();
+          }
+          if (!list.childElementCount) render();
+        }
+        status.textContent = `Deleted ${file.relativePath}.`;
+      } catch (error) {
+        if (error.message === "unauthorized") { await load(); return; }
+        status.textContent = `Could not delete ${file.relativePath}: ${error.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    }
 
     async function saveFile(id, update) {
       const response = await fetch(`/admin/api/lyrics/${id}`, {

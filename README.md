@@ -348,6 +348,8 @@ Users can also open `/submit`, or use the "Submit your own!" button, to submit l
 
 The admin UI lets you refresh the index, edit display title/artist/album, add tags, and set a rating from `0` to `100`. Rating boosts the whole file. Admin API routes under `/admin/api/*` require the admin login cookie, so regular users cannot change catalog metadata through the public page.
 
+To remove a lyrics file, expand its artist and album in `/admin`, select **Delete**, and confirm the file path. This permanently removes that file, its generated timing-offset copy, and its catalog metadata. Other versions of the song remain available. The corresponding admin API call is `DELETE /admin/api/lyrics/{id}`.
+
 Use the admin page's "Pending requests" button, or open `/admin/requests`, to review submitted lyrics. Approving a request writes it into the lyrics folder and refreshes the index. Album submissions are saved as:
 
 ```text

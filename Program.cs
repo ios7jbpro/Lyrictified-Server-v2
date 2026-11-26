@@ -421,6 +421,26 @@ app.MapPut("/admin/api/lyrics/{id}", (HttpContext context, LyricsIndex index, st
     };
 });
 
+app.MapDelete("/admin/api/lyrics/{id}", (HttpContext context, LyricsIndex index, string id) =>
+{
+    if (!IsAdmin(context))
+    {
+        return Results.Unauthorized();
+    }
+
+    try
+    {
+        return index.Delete(id)
+            ? Results.NoContent()
+            : Results.NotFound(new { error = "Lyrics file was not found." });
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        app.Logger.LogWarning(exception, "Could not delete lyric {LyricId}", id);
+        return Results.Conflict(new { error = exception.Message });
+    }
+});
+
 app.MapPost("/admin/api/lyrics/rename-resolve", (HttpContext context, LyricsIndex index, RenameResolveRequest request) =>
 {
     if (!IsAdmin(context))

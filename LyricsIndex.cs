@@ -77,6 +77,67 @@ public sealed class LyricsIndex
         }
     }
 
+    public bool Delete(string id)
+    {
+        lock (_lock)
+        {
+            var file = _lyrics.FirstOrDefault(file => file.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+            if (file is null)
+            {
+                return false;
+            }
+
+            EnsureDeletableLocation(file.AbsolutePath);
+            var remaining = new CatalogFile
+            {
+                Entries = _catalog.Entries.Where(entry => !entry.Id.Equals(id, StringComparison.OrdinalIgnoreCase)).ToList()
+            };
+            var hasMetadata = remaining.Entries.Count != _catalog.Entries.Count;
+            if (hasMetadata)
+            {
+                SaveCatalog(remaining);
+            }
+
+            try
+            {
+                File.Delete(LyricOffsetHelper.GetOffsetFilePath(file.AbsolutePath));
+                File.Delete(file.AbsolutePath);
+            }
+            catch when (hasMetadata)
+            {
+                // Keep the original's metadata if Windows refuses to delete the file.
+                SaveCatalog(_catalog);
+                throw;
+            }
+
+            _catalog = remaining;
+            _lyrics.Remove(file);
+            _logger.LogInformation("Deleted lyric {LyricId} at {RelativePath}", file.Id, file.RelativePath);
+        }
+
+        Refresh();
+        return true;
+    }
+
+    private void EnsureDeletableLocation(string path)
+    {
+        var root = Path.TrimEndingDirectorySeparator(_settings.LyricsDirectory);
+        for (var directory = Directory.GetParent(path); directory is not null; directory = directory.Parent)
+        {
+            if (directory.FullName.Equals(root, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException("Cannot delete lyrics through a linked directory.");
+            }
+        }
+
+        throw new IOException("The file is outside the configured lyrics directory.");
+    }
+
     public IReadOnlyList<SearchResult> Search(SearchRequest request)
     {
         lock (_lock)
@@ -150,7 +211,7 @@ public sealed class LyricsIndex
             }
 
             newId = editedTarget is not null ? CreateStableId(editedTarget) : id;
-            SaveCatalog();
+            SaveCatalog(_catalog);
         }
 
         Refresh();
@@ -190,7 +251,7 @@ public sealed class LyricsIndex
 
             actualTargets.TryGetValue(current.RelativePath.Replace('\\', '/'), out var editedTarget);
             newId = editedTarget is not null ? CreateStableId(editedTarget) : plan.LyricId;
-            SaveCatalog();
+            SaveCatalog(_catalog);
             _logger.LogInformation("Resolved artist rename for {LyricId} (conflict key {ConflictKey})", plan.LyricId, plan.ConflictKey);
         }
 
@@ -612,11 +673,11 @@ public sealed class LyricsIndex
         return JsonSerializer.Deserialize<CatalogFile>(json, JsonOptions) ?? new CatalogFile();
     }
 
-    private void SaveCatalog()
+    private void SaveCatalog(CatalogFile catalog)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_settings.CatalogPath)!);
 
-        var json = JsonSerializer.Serialize(_catalog, JsonOptions);
+        var json = JsonSerializer.Serialize(catalog, JsonOptions);
         var tempPath = $"{_settings.CatalogPath}.tmp";
         var backupPath = $"{_settings.CatalogPath}.bak";
 
@@ -628,7 +689,7 @@ public sealed class LyricsIndex
         }
 
         File.Move(tempPath, _settings.CatalogPath, overwrite: true);
-        _logger.LogInformation("Saved {EntryCount} catalog entrie(s) to {CatalogPath}", _catalog.Entries.Count, _settings.CatalogPath);
+        _logger.LogInformation("Saved {EntryCount} catalog entrie(s) to {CatalogPath}", catalog.Entries.Count, _settings.CatalogPath);
     }
 
     private static bool IsSupportedLyricFile(string path)
