@@ -196,7 +196,7 @@ Fetching lyrics is a two-step process:
 1. Search for a matching lyric file.
 2. Use the returned `id` to fetch the raw `.ttml`, `.lrc`, or `.elrc` file.
 
-Cloud results are saved in `SavedLyricsDirectory` (default `data/resolved-lyrics`). A repeat of the same search (ignoring case, repeated spaces, and `limit`) is checked against the saved track and any matched MusicBrainz recording without contacting upstream providers. A first search can finish after its client disconnects. Requests for the same search share any work that's still running. Misses are not saved.
+Cloud results are saved in `SavedLyricsDirectory` (default `data/resolved-lyrics`). A repeat of the same search (ignoring case, repeated spaces, and `limit`) is checked against the saved track and any matched MusicBrainz recording without contacting upstream providers. A first search can finish after its client disconnects. Requests for the same search share any work that's still running. Misses are not saved. KuGou answers many instrumental tracks with a notice (`纯音乐，请欣赏`) in place of lyrics; it counts as a miss, even if an earlier version saved it.
 
 Cloud search results use hex-only IDs compatible with clients such as Featherplay. Existing saves are served under the new IDs without re-searching, and old provider-prefixed download URLs still work. When a verified alternate-script artist name is known, the search response includes it alongside the original credit so clients that filter results by artist can match either spelling.
 

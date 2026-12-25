@@ -37,7 +37,9 @@ internal sealed class SavedCloudLyrics(LyrictifiedSettings settings, ILogger<Sav
     {
         var entry = Read<SavedMatch>(MatchPath(key));
         var recording = entry?.MusicBrainzRecording;
-        if (entry?.Result is null || entry.Track is null || DownloadPath(entry.Result.Id) is not { } path || !File.Exists(path)
+        // Instrumental notices saved by earlier versions are not lyrics, so look those songs up again.
+        if (entry?.Result is null || entry.Track is null || FindDownload(entry.Result.Id) is not { } download
+            || WordLyrics.IsInstrumentalNotice(Encoding.UTF8.GetString(download.Content))
             || !TrackMatcher.MatchesConstraints(request, entry.Track, recording))
         {
             return null;

@@ -174,6 +174,26 @@ try
         && reopened.FindDownload(publicRayId[..^1] + "/") is null,
         "Both ID spellings serve the same saved bytes, and invalid IDs are rejected.");
 
+    // The TTML KuGou's "no lyrics" notice becomes, one timed span per character.
+    var notice = WordLyrics.Render(WordLyrics.ParseKrc("[1589,2529]<0,354,0>纯<354,505,0>音<859,406,0>乐<1265,304,0>，<1569,252,0>请<1821,405,0>欣<2226,303,0>赏")!,
+        "ttml", chain.Title, chain.Artist, chain.Album);
+    Check(WordLyrics.IsInstrumentalNotice(notice) && WordLyrics.IsInstrumentalNotice("[00:01.00]纯音乐，请欣赏\n"),
+        "KuGou's instrumental notice is recognized in TTML and LRC.");
+    Check(!WordLyrics.IsInstrumentalNotice("[00:01.00]纯音乐，请欣赏\n[00:09.00]a sung line") && !WordLyrics.IsInstrumentalNotice("<tt>QQ</tt>"),
+        "Lyrics with any other line are not a notice.");
+    var strobe = new TrackIdentity("Strobe", "deadmau5", ["For Lack of a Better Name"], 637);
+    var strobeRequest = new SearchRequest(null, "Strobe", "deadmau5", null, 10);
+    var noticeProvider = new FakeProvider("kugou", [new("notice", strobe)], notice);
+    Check(await Resolve(strobeRequest, new FakeMetadata([strobe]), noticeProvider) is { Results.Count: 0, Incomplete: false },
+        "A song with only an instrumental notice is a confirmed miss.");
+    var strobeLrc = new FakeProvider("lrclib", [new("lrc", strobe)], "[00:00.00]LRCLIB");
+    Check(From((await Resolve(strobeRequest, new FakeMetadata([strobe]), noticeProvider, strobeLrc)).Results.Single(), "lrclib"),
+        "An instrumental notice falls through to the next provider.");
+    var noticeArchive = NewArchive();
+    noticeArchive.Save(SavedCloudLyrics.SearchKey(strobeRequest), "kugou", new("notice", strobe), "ttml", notice, 100, null);
+    Check(From((await Resolver(new FakeMetadata([strobe]), noticeArchive, strobeLrc).ResolveAsync(strobeRequest, default)).Results.Single(), "lrclib"),
+        "A notice saved by an earlier version is looked up again.");
+
     using var brainz = new MusicBrainzMetadata(new HttpClient(new JsonHandler("""
         {"recordings":[{"title":"The Chain","length":271000,"artist-credit":[{"name":"Fleetwood Mac"}],"releases":[{"title":"Rumours"}],"aliases":[{"name":"Alias"}]}]}
         """)));
