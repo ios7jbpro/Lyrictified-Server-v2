@@ -64,6 +64,12 @@ public static partial class WordLyrics
         return skip == 0 || skip >= lines.Count ? lines : lines.Skip(skip).ToList();
     }
 
+    [GeneratedRegex(@"<[^>]*>|\[[^\]]*\]")]
+    private static partial Regex MarkupRegex();
+
+    // KuGou sends this line ("instrumental, please enjoy") as the only lyric of a song without words.
+    public static bool IsInstrumentalNotice(string lyrics) => MarkupRegex().Replace(lyrics, "").Trim() == "纯音乐，请欣赏";
+
     private static List<WordLine>? Parse(string content, Regex wordRegex, bool relativeToLine)
     {
         var lines = new List<WordLine>();

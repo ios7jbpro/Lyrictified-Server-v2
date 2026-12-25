@@ -126,7 +126,7 @@ internal sealed class CloudLyricsResolver(
                     incomplete = true;
                     continue;
                 }
-                if (string.IsNullOrWhiteSpace(attempt.Lyrics))
+                if (string.IsNullOrWhiteSpace(attempt.Lyrics) || WordLyrics.IsInstrumentalNotice(attempt.Lyrics))
                 {
                     continue;
                 }
